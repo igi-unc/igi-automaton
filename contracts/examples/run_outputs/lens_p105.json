@@ -1,0 +1,4 @@
+{"schema_version": 1, "run_id": "r-000184", "files": [
+  {"uri": "gs://example-igi-results/P105/lens/r-000184/report/lens_report.tsv", "md5": "0123456789abcdef0123456789abcdef", "size": 20480, "kind": "report"},
+  {"uri": "gs://example-igi-results/P105/lens/r-000184/qc/lib412_metrics.json", "md5": "fedcba9876543210fedcba9876543210", "kind": "qc_metrics", "library_id": 412}
+]}

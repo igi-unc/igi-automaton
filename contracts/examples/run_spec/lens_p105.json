@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "run_id": "r-000184",
+  "attempt": 1,
+  "workflow": "lens",
+  "version": "2.0.0-dev",
+  "runner": "raft",
+  "participant": "P105",
+  "idempotency_key": "962068d27f32cfdf068865748c256fd0a16049c24ae8da5f3983c2846356383b",
+  "supersedes": "r-000170",
+  "libraries": [
+    {"library_id": 412, "lims_number": "000123", "library_type": "ad-wes-tumor", "output_id": "SQ00012",
+     "files": [{"uri": "gs://example-igi-data/deliveries/d-0042/delivery-0001/lib1_R1.fastq.gz", "md5": "0123456789abcdef0123456789abcdef", "size": 1048576},
+               {"uri": "gs://example-igi-data/deliveries/d-0042/delivery-0001/lib1_R2.fastq.gz", "md5": "fedcba9876543210fedcba9876543210", "size": 1048576}]},
+    {"library_id": 413, "lims_number": "000124", "library_type": "nd-wes-normal",
+     "files": [{"uri": "gs://example-igi-data/deliveries/d-0042/delivery-0001/lib2_R1.fastq.gz", "md5": "00112233445566778899aabbccddeeff"}]},
+    {"library_id": 414, "lims_number": "000125", "library_type": "ar-rna-tumor",
+     "files": [{"uri": "gs://example-igi-data/deliveries/d-0042/delivery-0001/lib3_R1.fastq.gz", "md5": "ffeeddccbbaa99887766554433221100"}]}
+  ],
+  "workflows_uri": "gs://example-igi-workflows/raft/lens/P105/",
+  "results_uri": "gs://example-igi-results/P105/lens/r-000184/",
+  "params": {},
+  "bypasses": [
+    {"bypass_id": "b-000007", "gate": "qc_status", "subject": {"type": "library", "id": 414},
+     "user": "demo-user", "reason": "RIN below threshold accepted for a synthetic test.", "time": "2026-12-08T15:30:00Z"}
+  ]
+}

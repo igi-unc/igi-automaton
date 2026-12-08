@@ -1,0 +1,19 @@
+# Environments and local state: never committed (see docs/CONFIGURATION.md)
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+# Environment configuration lives outside this repository. Refuse it here too.
+config/environments/
+*.env
+.env*
+*.tfstate
+*.tfstate.*
+.terraform/
+*.tfvars
+!*.example.tfvars
+*-key.json
+credentials*.json

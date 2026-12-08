@@ -1,0 +1,6 @@
+{"schema_version": 1, "run_id": "r-000184",
+ "workflow": {"name": "lens", "version": "2.0.0-dev", "commit": "0123abc"},
+ "engine": {"name": "nextflow", "version": "24.10.4", "wrapper": {"name": "raft", "version": "1.6.0-dev", "commit": "4567def"}},
+ "runner_image": "us-docker.pkg.dev/example-project/example-repo/raft-runner@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+ "images": [{"ref": "example.org/tools/samtools:1.21", "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"}],
+ "references": [{"name": "grch38-lens", "version": "2.0.0-dev", "uri": "gs://example-igi-refs/raft/references/grch38/"}]}

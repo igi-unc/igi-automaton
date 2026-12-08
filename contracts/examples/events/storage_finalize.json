@@ -1,0 +1,16 @@
+{
+ "message": {
+  "data": "eyJraW5kIjogInN0b3JhZ2Ujb2JqZWN0IiwgImJ1Y2tldCI6ICJleGFtcGxlLWlnaS1pbmNvbWluZyIsICJuYW1lIjogInZuZC1hL2RlbGl2ZXJ5LTAwMDEvbGliMV9SMS5mYXN0cS5neiIsICJnZW5lcmF0aW9uIjogIjE3MzM2NzAwMDAwMDAwMDEiLCAibWV0YWdlbmVyYXRpb24iOiAiMSIsICJzaXplIjogIjEwNDg1NzYiLCAiY3JjMzJjIjogIkFBQUFBQT09IiwgImNvbXBvbmVudENvdW50IjogNCwgImNvbnRlbnRUeXBlIjogImFwcGxpY2F0aW9uL2d6aXAiLCAidGltZUNyZWF0ZWQiOiAiMjAyNi0xMi0wOFQxNTowMDowMC4wMDBaIiwgInVwZGF0ZWQiOiAiMjAyNi0xMi0wOFQxNTowMDowMC4wMDBaIn0=",
+  "attributes": {
+   "eventType": "OBJECT_FINALIZE",
+   "bucketId": "example-igi-incoming",
+   "objectId": "vnd-a/delivery-0001/lib1_R1.fastq.gz",
+   "objectGeneration": "1733670000000001",
+   "payloadFormat": "JSON_API_V1",
+   "notificationConfig": "projects/_/buckets/example-igi-incoming/notificationConfigs/1"
+  },
+  "messageId": "100000000000001",
+  "publishTime": "2026-12-08T15:00:01.000Z"
+ },
+ "subscription": "projects/example-project/subscriptions/igi-worker-storage"
+}

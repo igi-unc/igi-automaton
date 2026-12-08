@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:igi-automaton:contracts:run_status",
+  "title": "Run status",
+  "description": "<results_uri>_run/status.json, rewritten by the runner at least every 5 minutes while it runs. `detail.message` is for the LIMS run page only and is never sent to Slack.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "run_id", "state", "updated"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "run_id": {"$ref": "urn:igi-automaton:contracts:common#/$defs/run_id"},
+    "state": {"enum": ["starting", "running", "succeeded", "failed"]},
+    "updated": {"$ref": "urn:igi-automaton:contracts:common#/$defs/timestamp"},
+    "detail": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {"description": "Machine-readable reason, e.g. engine_failed, inputs_missing.", "type": "string", "pattern": "^[a-z][a-z0-9_]{1,63}$"},
+        "message": {"type": "string", "maxLength": 2000},
+        "tasks_completed": {"type": "integer", "minimum": 0},
+        "tasks_total": {"type": "integer", "minimum": 0},
+        "tasks_cached": {"type": "integer", "minimum": 0}
+      }
+    }
+  }
+}

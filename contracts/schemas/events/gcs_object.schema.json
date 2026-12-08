@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:igi-automaton:contracts:events:gcs_object",
+  "title": "Decoded storage notification data",
+  "description": "The Cloud Storage object resource (JSON API v1) carried in a storage event. Numbers arrive as strings, as the JSON API sends them. md5Hash is absent for composite objects and is never used for verification.",
+  "type": "object",
+  "required": ["bucket", "name", "generation", "size"],
+  "properties": {
+    "kind": {"const": "storage#object"},
+    "bucket": {"type": "string"},
+    "name": {"type": "string", "minLength": 1},
+    "generation": {"type": "string", "pattern": "^[0-9]+$"},
+    "metageneration": {"type": "string", "pattern": "^[0-9]+$"},
+    "size": {"type": "string", "pattern": "^[0-9]+$"},
+    "md5Hash": {"type": "string"},
+    "crc32c": {"type": "string"},
+    "componentCount": {"type": "integer"},
+    "contentType": {"type": "string"},
+    "timeCreated": {"type": "string", "format": "date-time"},
+    "updated": {"type": "string", "format": "date-time"}
+  }
+}

@@ -1,0 +1,48 @@
+# Trigger rules, gate policy, limits and timeouts (build spec, Trigger rules).
+# Every open decision is a value here, not code. Each environment may override limits, timeouts
+# and per-workflow quiet_minutes / auto in its own (private) configuration file.
+# RAFT workflow names and versions are illustrative until WP6 confirms them.
+
+schema_version: 1
+
+gate:
+  qc_pass_statuses: [pass]                 # open decision 3: warn does not clear the gate
+  identity_check: identity.same_person
+  identity_pass_statuses: [PASS]
+  identity_unassessable_types: [ar-tcr-tumor]   # open decision 6: WP7 confirms which types Somalier cannot assess
+
+workflows:
+  qc:
+    runner: raft
+    raft_workflow: qc
+    version: 1.0.0-dev
+    trigger: on_confirmation
+    auto: true
+
+  lens:
+    runner: raft
+    raft_workflow: lens
+    version: 2.0.0-dev
+    trigger: rule
+    requires:
+      - any_of: [ad-wes-tumor, ad-wgs-tumor]
+      - any_of: [nd-wes-normal, nd-wgs-normal]
+      - any_of: [ar-rna-tumor]
+    matched_dna_assay: true                # open decision 1
+    include: one_library_per_type          # open decision 7
+    on_duplicate_type: task                # open decision 7
+    quiet_minutes: 20
+    auto: true
+
+limits:
+  max_concurrent_runs: 5
+  workflows_bucket_retention_days: 90      # open decision 2
+
+timeouts:
+  tick_minutes: 2
+  manifest_missing_hours: 24
+  no_manifest_hours: 6
+  task_reminder_hours: 24
+  task_reminder_max: 3
+  runner_heartbeat_minutes: 5
+  runner_stale_minutes: 30

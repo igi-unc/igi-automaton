@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:igi-automaton:contracts:events:storage_event",
+  "title": "Incoming-bucket object event (POST /events/storage)",
+  "description": "A Cloud Storage Pub/Sub notification (payload format JSON_API_V1) for the incoming bucket. Only OBJECT_FINALIZE is acted on. The decoded data is validated by events/gcs_object. The worker uses objectGeneration to promote exactly the version it verified; it never trusts md5Hash, because composite uploads carry none.",
+  "allOf": [
+    {"$ref": "urn:igi-automaton:contracts:events:pubsub_push"},
+    {
+      "properties": {
+        "message": {
+          "required": ["data", "attributes"],
+          "properties": {
+            "attributes": {
+              "type": "object",
+              "required": ["eventType", "bucketId", "objectId", "objectGeneration", "payloadFormat"],
+              "properties": {
+                "eventType": {"enum": ["OBJECT_FINALIZE", "OBJECT_DELETE", "OBJECT_ARCHIVE", "OBJECT_METADATA_UPDATE"]},
+                "bucketId": {"type": "string"},
+                "objectId": {"type": "string", "minLength": 1},
+                "objectGeneration": {"type": "string", "pattern": "^[0-9]+$"},
+                "payloadFormat": {"const": "JSON_API_V1"},
+                "notificationConfig": {"type": "string"},
+                "overwroteGeneration": {"type": "string", "pattern": "^[0-9]+$"},
+                "overwrittenByGeneration": {"type": "string", "pattern": "^[0-9]+$"}
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

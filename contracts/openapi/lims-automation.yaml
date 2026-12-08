@@ -1,0 +1,1027 @@
+openapi: 3.1.0
+info:
+  title: IGI LIMS automation API
+  version: 1.0.0
+  description: |
+    The endpoints igi-lims adds for igi-automaton (build spec, Contracts > LIMS API additions).
+    The worker reaches the LIMS only through this API. The two repositories share contracts, not
+    code or database access.
+
+    * Authentication: the existing write token in the `X-Api-Token` header. It is accepted on every
+      operation below.
+    * Tubes are named by six-digit LIMS number. No request or response here carries a sample ID.
+    * Every state change is written to the LIMS audit log with the worker or a user as actor.
+    * Every write is idempotent: Pub/Sub may deliver an event more than once and the worker
+      recomputes from LIMS state.
+    * The actions in `x-session-only-actions` belong to people. They accept a browser session
+      only, never a token, and have no operation in this API. A token request to any of them
+      must fail; WP2 proves this with a test.
+
+    Additions beyond the build spec's endpoint table (needed to keep the worker stateless) are
+    marked `x-addition: true` and listed in contracts/README.md.
+servers:
+  - url: https://lims.example.org
+security:
+  - apiToken: []
+
+x-session-only-actions:
+  - confirm_delivery
+  - close_unverified_delivery
+  - withdraw_library
+  - bypass_gate
+  - pause_or_resume_automation
+  - launch_retry_or_cancel_run
+
+x-existing-endpoints:
+  description: Reused unchanged; defined in igi-lims lims/views/api.py.
+  endpoints:
+    - GET /api/pattern
+    - POST /api/samples/{key}/files
+    - POST /api/samples/{key}/qc
+    - GET /api/samples/{key}/qc
+  qc_mapping: |
+    QC is per library. The worker posts one result per library to POST /api/samples/{lims_number}/qc
+    with workflow_run_id = the run id, workflow_id = the workflow name, and each result's `library`
+    set to "L" + the library id (e.g. L412). The same-person verdict is the check named by
+    gate.identity_check in config/workflows.yaml, with status pass / fail / not_assessed standing
+    for PASS / FAIL / NA.
+
+paths:
+  /api/deliveries:
+    post:
+      operationId: createOrFetchDelivery
+      summary: Create or fetch a delivery by vendor and folder.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DeliveryCreate'}
+            example: {vendor: VND-A, folder: delivery-0001}
+      responses:
+        '200':
+          description: The delivery already existed.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Delivery'}
+        '201':
+          description: Created in state receiving.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Delivery'}
+              example:
+                delivery_id: d-0042
+                vendor: VND-A
+                folder: delivery-0001
+                state: receiving
+                unverified: false
+                first_seen: '2026-12-08T15:00:00Z'
+                last_upload_at: '2026-12-08T15:00:00Z'
+                completed_at: null
+                closed_by: null
+                counts: {files: 0, landed: 0, verified: 0, mismatch: 0, unlisted: 0, promoted: 0}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+    get:
+      operationId: listDeliveries
+      x-addition: true
+      summary: Deliveries in the given states, for timeouts on the scheduler tick.
+      parameters:
+        - name: state
+          in: query
+          required: false
+          style: form
+          explode: false
+          schema:
+            type: array
+            items: {$ref: '#/components/schemas/DeliveryState'}
+      responses:
+        '200':
+          description: Matching deliveries, without their files.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deliveries]
+                properties:
+                  deliveries:
+                    type: array
+                    items: {$ref: '#/components/schemas/Delivery'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
+  /api/deliveries/{delivery_id}:
+    parameters:
+      - {$ref: '#/components/parameters/DeliveryId'}
+    get:
+      operationId: getDelivery
+      x-addition: true
+      summary: One delivery with every file row and current proposals.
+      responses:
+        '200':
+          description: The delivery.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DeliveryDetail'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    patch:
+      operationId: setDeliveryState
+      x-addition: true
+      summary: Move a delivery between worker-owned states.
+      description: |
+        The worker owns receiving, incomplete and awaiting_association. `associated` is set by the
+        LIMS when a user confirms; closing an unverified delivery is session-only. Any other
+        transition is rejected with 409.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DeliveryPatch'}
+            example: {state: awaiting_association}
+      responses:
+        '200':
+          description: Updated (or already in that state).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Delivery'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+
+  /api/deliveries/{delivery_id}/files:
+    parameters:
+      - {$ref: '#/components/parameters/DeliveryId'}
+    put:
+      operationId: upsertDeliveryFiles
+      summary: Upsert file rows and their states.
+      description: |
+        Rows are keyed by incoming_path. A row with a newer generation than the stored one
+        replaces it and restarts at its given state (normally landed): a re-uploaded file is
+        verified from the start. A row with an older generation is ignored. A promoted row is
+        final and is never changed. `ignored` and `library_id` are set by people and the LIMS,
+        not by this call.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [files]
+              properties:
+                files:
+                  type: array
+                  minItems: 1
+                  items: {$ref: '#/components/schemas/DeliveryFileUpsert'}
+            example:
+              files:
+                - incoming_path: delivery-0001/lib1_R1.fastq.gz
+                  generation: '1733670000000001'
+                  size: 1048576
+                  computed_md5: 0123456789abcdef0123456789abcdef
+                  vendor_md5: 0123456789abcdef0123456789abcdef
+                  state: promoted
+                  data_uri: gs://example-igi-data/deliveries/d-0042/delivery-0001/lib1_R1.fastq.gz
+                  is_reads: true
+                  manifest_path: delivery-0001/md5sums.txt
+      responses:
+        '200':
+          description: The delivery after the upsert.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DeliveryDetail'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+
+  /api/deliveries/{delivery_id}/proposals:
+    parameters:
+      - {$ref: '#/components/parameters/DeliveryId'}
+    put:
+      operationId: putProposals
+      summary: Write proposed libraries for the delivery.
+      description: |
+        Replaces every `proposed` library of the delivery. Rejected with 409 once a user has
+        confirmed the delivery. A proposal may leave lims_number or library_type null when the
+        worker is unsure; the user fills them in.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [proposals]
+              properties:
+                proposals:
+                  type: array
+                  items: {$ref: '#/components/schemas/Proposal'}
+            example:
+              proposals:
+                - files: [delivery-0001/lib1_R1.fastq.gz, delivery-0001/lib1_R2.fastq.gz]
+                  lims_number: '000123'
+                  library_type: ad-wes-tumor
+                  output_id: SQ00012
+                  evidence: output_id
+      responses:
+        '200':
+          description: The proposed libraries as stored.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [libraries]
+                properties:
+                  libraries:
+                    type: array
+                    items: {$ref: '#/components/schemas/Library'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+
+  /api/participants/{participant}/libraries:
+    parameters:
+      - name: participant
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/ParticipantId'}
+    get:
+      operationId: getParticipantLibraries
+      summary: Libraries with states, QC and identity results, and any bypasses.
+      description: Everything the worker needs to evaluate the five launch conditions for a participant.
+      responses:
+        '200':
+          description: The participant's libraries, withdrawn ones included.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ParticipantLibraries'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+
+  /api/libraries:
+    get:
+      operationId: listLibraries
+      x-addition: true
+      summary: Libraries in the given states, e.g. confirmed ones waiting for QC.
+      parameters:
+        - name: state
+          in: query
+          required: true
+          style: form
+          explode: false
+          schema:
+            type: array
+            minItems: 1
+            items: {$ref: '#/components/schemas/LibraryState'}
+      responses:
+        '200':
+          description: Matching libraries.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [libraries]
+                properties:
+                  libraries:
+                    type: array
+                    items: {$ref: '#/components/schemas/Library'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
+  /api/libraries/{library_id}:
+    parameters:
+      - name: library_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/LibraryId'}
+    patch:
+      operationId: setLibraryState
+      summary: Move a library between worker-owned states.
+      description: |
+        Allowed for the token: confirmed -> qc_running; qc_running -> eligible, blocked or
+        confirmed (the QC run failed and the library waits for the next one); eligible -> blocked
+        (a later same-person FAIL). Everything else, including withdrawing and any bypass, is
+        session-only and rejected with 409.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/LibraryPatch'}
+            example: {state: qc_running, run_id: r-000183}
+      responses:
+        '200':
+          description: Updated (or already in that state).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Library'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+
+  /api/runs:
+    post:
+      operationId: createRun
+      summary: Create a run. Rejected when the idempotency key already exists.
+      description: |
+        The worker creates runs with trigger `auto` and attempt 1 only. Manual launches and retries
+        are created by people in the LIMS (session-only) in state queued; the worker launches any
+        queued run on the next tick. Input libraries are fixed at creation and never change.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RunCreate'}
+            example:
+              workflow: lens
+              version: 2.0.0-dev
+              runner: raft
+              participant: P105
+              input_library_ids: [412, 413, 414]
+              idempotency_key: 962068d27f32cfdf068865748c256fd0a16049c24ae8da5f3983c2846356383b
+              supersedes: null
+              params: {}
+              bypass_ids: []
+      responses:
+        '201':
+          description: Created in state queued.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Run'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409':
+          description: A run with this idempotency key exists.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, existing_run_id]
+                properties:
+                  error: {const: duplicate_idempotency_key}
+                  existing_run_id: {$ref: '#/components/schemas/RunId'}
+    get:
+      operationId: listRuns
+      summary: List runs.
+      parameters:
+        - name: state
+          in: query
+          required: false
+          style: form
+          explode: false
+          schema:
+            type: array
+            items: {$ref: '#/components/schemas/RunState'}
+        - name: participant
+          in: query
+          required: false
+          schema: {$ref: '#/components/schemas/ParticipantId'}
+        - name: workflow
+          in: query
+          required: false
+          schema: {$ref: '#/components/schemas/WorkflowName'}
+      responses:
+        '200':
+          description: Matching runs, newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [runs]
+                properties:
+                  runs:
+                    type: array
+                    items: {$ref: '#/components/schemas/Run'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
+  /api/runs/{run_id}:
+    parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/RunId'}
+    get:
+      operationId: getRun
+      x-addition: true
+      summary: One run.
+      responses:
+        '200':
+          description: The run.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Run'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    patch:
+      operationId: updateRun
+      summary: Update a run's state and launch details.
+      description: |
+        queued -> running -> succeeded | failed; queued or running -> cancelled only after a person
+        requested it (cancel_requested). workflows_uri and results_uri may be set while queued only.
+        Final states are never changed. Inputs cannot be changed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RunPatch'}
+            example: {state: running, batch_job_id: igi-r-000184-1, started: '2026-12-08T16:00:00Z'}
+      responses:
+        '200':
+          description: Updated.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Run'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+
+  /api/tasks:
+    post:
+      operationId: openTask
+      summary: Open a task, or return the open task with the same dedupe key.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TaskCreate'}
+            example:
+              kind: delivery_incomplete
+              subject: {type: delivery, id: d-0042}
+              dedupe_key: delivery_incomplete:d-0042
+              assignee_roles: [subscribers_deliveries]
+      responses:
+        '200':
+          description: An open task with this dedupe key already existed.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Task'}
+        '201':
+          description: Opened.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Task'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+    get:
+      operationId: listTasks
+      x-addition: true
+      summary: Tasks in a state, for reminders.
+      parameters:
+        - name: state
+          in: query
+          required: false
+          schema: {$ref: '#/components/schemas/TaskState'}
+      responses:
+        '200':
+          description: Matching tasks.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tasks]
+                properties:
+                  tasks:
+                    type: array
+                    items: {$ref: '#/components/schemas/Task'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
+  /api/tasks/{task_id}:
+    parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/TaskId'}
+    patch:
+      operationId: updateTask
+      summary: Close a task whose condition has cleared, or record a reminder.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TaskPatch'}
+            example: {reminders_sent: 1, last_reminded_at: '2026-12-09T15:00:00Z'}
+      responses:
+        '200':
+          description: Updated.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Task'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+
+  /api/notifications:
+    post:
+      operationId: claimNotification
+      x-addition: true
+      summary: Claim a notification before posting it to Slack.
+      description: |
+        The worker keeps no state, so the LIMS records each notice. The worker claims the notice by
+        dedupe key, posts to Slack only when the response is 201, then reports the Slack ts with
+        PATCH. The LIMS validates fields against contracts/notifications/templates.yaml, resolves
+        `mention` to Slack user ids, and returns the thread to reply in.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NotificationClaim'}
+            example:
+              template: delivery_ready
+              dedupe_key: delivery_ready:d-0042
+              fields: {delivery_id: d-0042, vendor: VND-A, libraries: 14}
+      responses:
+        '200':
+          description: Already claimed. Do not post again unless state is failed.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Notification'}
+        '201':
+          description: Claimed. Post it.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Notification'}
+              example:
+                notification_id: n-000031
+                template: delivery_ready
+                dedupe_key: delivery_ready:d-0042
+                state: claimed
+                mentions: [U0EXAMPLE1]
+                thread_key: delivery:d-0042
+                thread_ts: null
+                slack_ts: null
+                link: https://lims.example.org/deliveries/d-0042
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
+  /api/notifications/{notification_id}:
+    parameters:
+      - name: notification_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/NotificationId'}
+    patch:
+      operationId: reportNotification
+      x-addition: true
+      summary: Record the Slack result of a claimed notification.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NotificationPatch'}
+            example: {state: sent, slack_ts: '1733670000.000100'}
+      responses:
+        '200':
+          description: Updated.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Notification'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+
+  /api/automation/state:
+    get:
+      operationId: getAutomationState
+      summary: Pause flag and limits set by admins.
+      responses:
+        '200':
+          description: Current state.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationState'}
+              example: {paused: false, max_concurrent_runs: null, updated_at: '2026-12-08T09:00:00Z'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
+components:
+  securitySchemes:
+    apiToken:
+      type: apiKey
+      in: header
+      name: X-Api-Token
+
+  parameters:
+    DeliveryId:
+      name: delivery_id
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/DeliveryId'}
+
+  responses:
+    Invalid:
+      description: The request did not validate.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Unauthorized:
+      description: Missing or wrong token, or a session-only action attempted with a token.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    NotFound:
+      description: No such object.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Conflict:
+      description: The transition is not allowed from the current state, or not with a token.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+
+  schemas:
+    # ---- identifiers: must match contracts/schemas/common.schema.json (tested) ----
+    ParticipantId: {type: string, pattern: '^P[0-9]{3}$'}
+    LimsNumber: {type: string, pattern: '^[0-9]{6}$'}
+    OutputId: {type: string, pattern: '^(SQ|MS)[0-9]{5}$'}
+    AssayTag: {type: string, pattern: '^[TN]-[A-Z0-9]{3,6}-[A-Z]{3,4}$'}
+    LibraryId: {type: integer, minimum: 1}
+    DeliveryId: {type: string, pattern: '^d-[0-9]{4,}$'}
+    RunId: {type: string, pattern: '^r-[0-9]{6,}$'}
+    TaskId: {type: string, pattern: '^t-[0-9]{6,}$'}
+    BypassId: {type: string, pattern: '^b-[0-9]{6,}$'}
+    NotificationId: {type: string, pattern: '^n-[0-9]{6,}$'}
+    VendorCode: {type: string, pattern: '^[A-Z][A-Z0-9-]{1,15}$'}
+    WorkflowName: {type: string, pattern: '^[a-z][a-z0-9_-]{1,31}$'}
+    WorkflowVersion: {type: string, pattern: '^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$'}
+    RunnerName: {enum: [raft, cromwell, stub]}
+    GcsUri: {type: string, pattern: '^gs://[a-z0-9][a-z0-9._-]{1,61}[a-z0-9](/.*)?$'}
+    GcsPrefix: {type: string, pattern: '^gs://[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]/(.*/)?$'}
+    Md5Hex: {type: string, pattern: '^[0-9a-f]{32}$'}
+    Sha256Hex: {type: string, pattern: '^[0-9a-f]{64}$'}
+    Timestamp: {type: string, format: date-time}
+    LibraryType:
+      enum: [ad-wes-tumor, nd-wes-normal, ad-wgs-tumor, nd-wgs-normal, ar-rna-tumor,
+             ar-gex-tumor, ar-tcr-tumor, ad-ont-wgs-tumor, nd-ont-wgs-normal, ar-ont-bulk-rna,
+             ar-ont-sc-rna, ad-hifi-wgs-tumor, nd-hifi-wgs-normal, ar-kinnex-bulk, ar-kinnex-sc]
+    Gate: {enum: [delivery_verification, association_check, qc_status, same_person, launch_conditions]}
+
+    # ---- states: must match the build spec, Data model and states (tested) ----
+    DeliveryState: {enum: [receiving, incomplete, awaiting_association, associated]}
+    DeliveryFileState: {enum: [landed, verified, mismatch, unlisted, promoted]}
+    LibraryState: {enum: [proposed, confirmed, qc_running, eligible, blocked, withdrawn]}
+    RunState: {enum: [queued, running, succeeded, failed, cancelled]}
+    TaskState: {enum: [open, closed]}
+    TaskKind:
+      enum: [delivery_incomplete, delivery_no_manifest, file_mismatch, file_unlisted, promotion_failed,
+             identity_failed, duplicate_library_type, library_withdrawn, library_blocked, run_failed,
+             run_stale, missing_slack_id]
+
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
+        problems:
+          type: array
+          items: {type: string}
+
+    Subject:
+      type: object
+      additionalProperties: false
+      required: [type, id]
+      properties:
+        type: {enum: [delivery, delivery_file, library, participant, run]}
+        id: {type: [string, integer]}
+        workflow: {$ref: '#/components/schemas/WorkflowName'}
+
+    Bypass:
+      type: object
+      additionalProperties: false
+      required: [bypass_id, gate, subject, user, reason, time]
+      properties:
+        bypass_id: {$ref: '#/components/schemas/BypassId'}
+        gate: {$ref: '#/components/schemas/Gate'}
+        subject: {$ref: '#/components/schemas/Subject'}
+        user: {type: string, minLength: 1, maxLength: 64}
+        reason: {type: string, minLength: 1, maxLength: 2000}
+        time: {$ref: '#/components/schemas/Timestamp'}
+
+    DeliveryCreate:
+      type: object
+      additionalProperties: false
+      required: [vendor, folder]
+      properties:
+        vendor: {$ref: '#/components/schemas/VendorCode'}
+        folder: {type: string, minLength: 1, maxLength: 255, pattern: '^[^/]+$'}
+
+    DeliveryCounts:
+      type: object
+      additionalProperties: false
+      required: [files, landed, verified, mismatch, unlisted, promoted]
+      properties:
+        files: {type: integer, minimum: 0}
+        landed: {type: integer, minimum: 0}
+        verified: {type: integer, minimum: 0}
+        mismatch: {type: integer, minimum: 0}
+        unlisted: {type: integer, minimum: 0}
+        promoted: {type: integer, minimum: 0}
+
+    Delivery:
+      type: object
+      required: [delivery_id, vendor, folder, state, unverified, first_seen, last_upload_at, completed_at, closed_by, counts]
+      properties:
+        delivery_id: {$ref: '#/components/schemas/DeliveryId'}
+        vendor: {$ref: '#/components/schemas/VendorCode'}
+        folder: {type: string}
+        state: {$ref: '#/components/schemas/DeliveryState'}
+        unverified: {type: boolean, description: 'Closed by a user without full verification.'}
+        first_seen: {$ref: '#/components/schemas/Timestamp'}
+        last_upload_at: {$ref: '#/components/schemas/Timestamp'}
+        completed_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+        closed_by: {type: [string, 'null']}
+        counts: {$ref: '#/components/schemas/DeliveryCounts'}
+
+    DeliveryDetail:
+      allOf:
+        - {$ref: '#/components/schemas/Delivery'}
+        - type: object
+          required: [files, libraries]
+          properties:
+            files:
+              type: array
+              items: {$ref: '#/components/schemas/DeliveryFile'}
+            libraries:
+              type: array
+              items: {$ref: '#/components/schemas/Library'}
+
+    DeliveryPatch:
+      type: object
+      additionalProperties: false
+      required: [state]
+      properties:
+        state: {enum: [receiving, incomplete, awaiting_association]}
+
+    DeliveryFileUpsert:
+      type: object
+      additionalProperties: false
+      required: [incoming_path, generation, size, state, is_reads]
+      properties:
+        incoming_path: {type: string, minLength: 1, maxLength: 1024, description: 'Relative to the vendor folder.'}
+        generation: {type: string, pattern: '^[0-9]+$'}
+        size: {type: integer, minimum: 0}
+        computed_md5: {oneOf: [{$ref: '#/components/schemas/Md5Hex'}, {type: 'null'}]}
+        vendor_md5: {oneOf: [{$ref: '#/components/schemas/Md5Hex'}, {type: 'null'}]}
+        state: {$ref: '#/components/schemas/DeliveryFileState'}
+        data_uri:
+          description: 'Set when promoted: gs://<data bucket>/deliveries/<delivery_id>/<original relative path>.'
+          oneOf: [{$ref: '#/components/schemas/GcsUri'}, {type: 'null'}]
+        is_reads: {type: boolean}
+        manifest_path: {type: [string, 'null'], maxLength: 1024}
+
+    DeliveryFile:
+      allOf:
+        - {$ref: '#/components/schemas/DeliveryFileUpsert'}
+        - type: object
+          required: [ignored, library_id, updated_at]
+          properties:
+            ignored: {type: boolean}
+            library_id: {oneOf: [{$ref: '#/components/schemas/LibraryId'}, {type: 'null'}]}
+            canonical_name:
+              description: 'The nomenclature v2.3 name (SampleID_Tag_OutputID...), set by the LIMS on confirmation. Never sent to Slack.'
+              type: [string, 'null']
+            updated_at: {$ref: '#/components/schemas/Timestamp'}
+
+    Proposal:
+      type: object
+      additionalProperties: false
+      required: [files, lims_number, library_type, evidence]
+      properties:
+        files:
+          type: array
+          minItems: 1
+          items: {type: string, minLength: 1, maxLength: 1024}
+        lims_number: {oneOf: [{$ref: '#/components/schemas/LimsNumber'}, {type: 'null'}]}
+        library_type: {oneOf: [{$ref: '#/components/schemas/LibraryType'}, {type: 'null'}]}
+        output_id: {oneOf: [{$ref: '#/components/schemas/OutputId'}, {type: 'null'}]}
+        evidence:
+          description: How the tube was found. output_id is exact; the others are suggestions.
+          enum: [output_id, lims_number, sample_id, sample_sheet, none]
+
+    QcSummary:
+      type: object
+      additionalProperties: false
+      required: [status, run_id]
+      properties:
+        status: {enum: [pass, warn, fail, not_assessed, null]}
+        run_id: {oneOf: [{$ref: '#/components/schemas/RunId'}, {type: 'null'}]}
+        recorded_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+
+    IdentitySummary:
+      type: object
+      additionalProperties: false
+      required: [status, run_id]
+      properties:
+        status: {enum: [PASS, FAIL, NA, null]}
+        run_id: {oneOf: [{$ref: '#/components/schemas/RunId'}, {type: 'null'}]}
+        recorded_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+
+    Library:
+      type: object
+      required: [library_id, delivery_id, participant, lims_number, library_type, output_id, tag, state,
+                 state_changed_at, confirmed_by, confirmed_at, qc, identity, bypasses, file_count,
+                 association_disagreement]
+      properties:
+        library_id: {$ref: '#/components/schemas/LibraryId'}
+        delivery_id: {$ref: '#/components/schemas/DeliveryId'}
+        participant: {oneOf: [{$ref: '#/components/schemas/ParticipantId'}, {type: 'null'}]}
+        lims_number: {oneOf: [{$ref: '#/components/schemas/LimsNumber'}, {type: 'null'}]}
+        library_type: {oneOf: [{$ref: '#/components/schemas/LibraryType'}, {type: 'null'}]}
+        output_id: {oneOf: [{$ref: '#/components/schemas/OutputId'}, {type: 'null'}]}
+        tag: {oneOf: [{$ref: '#/components/schemas/AssayTag'}, {type: 'null'}]}
+        state: {$ref: '#/components/schemas/LibraryState'}
+        state_changed_at: {$ref: '#/components/schemas/Timestamp'}
+        confirmed_by: {type: [string, 'null']}
+        confirmed_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+        qc: {$ref: '#/components/schemas/QcSummary'}
+        identity: {$ref: '#/components/schemas/IdentitySummary'}
+        bypasses:
+          type: array
+          items: {$ref: '#/components/schemas/Bypass'}
+        file_count: {type: integer, minimum: 0}
+        association_disagreement:
+          description: The tube's material is not among the library type's accepted_materials; confirmed with a reason.
+          type: boolean
+        flagged_runs:
+          type: array
+          items: {$ref: '#/components/schemas/RunId'}
+
+    ParticipantLibraries:
+      type: object
+      required: [participant, libraries, pending_proposals, eligible_set_changed_at]
+      properties:
+        participant: {$ref: '#/components/schemas/ParticipantId'}
+        libraries:
+          type: array
+          items: {$ref: '#/components/schemas/Library'}
+        pending_proposals:
+          description: Proposed libraries naming this participant in deliveries not yet associated (launch condition 2).
+          type: integer
+          minimum: 0
+        eligible_set_changed_at:
+          description: When the set of eligible libraries last changed (launch condition 3).
+          oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]
+
+    LibraryPatch:
+      type: object
+      additionalProperties: false
+      required: [state]
+      properties:
+        state: {enum: [confirmed, qc_running, eligible, blocked]}
+        run_id: {$ref: '#/components/schemas/RunId'}
+        reason_code: {enum: [qc_pass, qc_fail, identity_pass, identity_fail, identity_na, qc_run_failed]}
+
+    RunCreate:
+      type: object
+      additionalProperties: false
+      required: [workflow, version, runner, participant, input_library_ids, idempotency_key, params, bypass_ids]
+      properties:
+        workflow: {$ref: '#/components/schemas/WorkflowName'}
+        version: {$ref: '#/components/schemas/WorkflowVersion'}
+        runner: {$ref: '#/components/schemas/RunnerName'}
+        participant: {$ref: '#/components/schemas/ParticipantId'}
+        input_library_ids:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/LibraryId'}
+        idempotency_key: {$ref: '#/components/schemas/Sha256Hex'}
+        supersedes: {oneOf: [{$ref: '#/components/schemas/RunId'}, {type: 'null'}]}
+        params: {type: object}
+        bypass_ids:
+          type: array
+          items: {$ref: '#/components/schemas/BypassId'}
+
+    Run:
+      type: object
+      required: [run_id, workflow, version, runner, participant, attempt, input_library_ids, idempotency_key,
+                 trigger, state, batch_job_id, workflows_uri, results_uri, supersedes, bypass_ids,
+                 cancel_requested, flagged, created_at, started, ended, detail_code]
+      properties:
+        run_id: {$ref: '#/components/schemas/RunId'}
+        workflow: {$ref: '#/components/schemas/WorkflowName'}
+        version: {$ref: '#/components/schemas/WorkflowVersion'}
+        runner: {$ref: '#/components/schemas/RunnerName'}
+        participant: {$ref: '#/components/schemas/ParticipantId'}
+        attempt: {type: integer, minimum: 1}
+        input_library_ids:
+          type: array
+          items: {$ref: '#/components/schemas/LibraryId'}
+        idempotency_key: {$ref: '#/components/schemas/Sha256Hex'}
+        trigger: {enum: [auto, manual, retry]}
+        state: {$ref: '#/components/schemas/RunState'}
+        batch_job_id: {type: [string, 'null']}
+        workflows_uri: {oneOf: [{$ref: '#/components/schemas/GcsPrefix'}, {type: 'null'}]}
+        results_uri: {oneOf: [{$ref: '#/components/schemas/GcsPrefix'}, {type: 'null'}]}
+        supersedes: {oneOf: [{$ref: '#/components/schemas/RunId'}, {type: 'null'}]}
+        bypass_ids:
+          type: array
+          items: {$ref: '#/components/schemas/BypassId'}
+        cancel_requested: {type: boolean}
+        flagged:
+          description: An input library was later withdrawn or blocked.
+          type: boolean
+        created_at: {$ref: '#/components/schemas/Timestamp'}
+        started: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+        ended: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+        detail_code: {type: [string, 'null'], pattern: '^[a-z][a-z0-9_]{1,63}$'}
+
+    RunPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        state: {$ref: '#/components/schemas/RunState'}
+        batch_job_id: {type: string, minLength: 1, maxLength: 128}
+        workflows_uri: {$ref: '#/components/schemas/GcsPrefix'}
+        results_uri: {$ref: '#/components/schemas/GcsPrefix'}
+        started: {$ref: '#/components/schemas/Timestamp'}
+        ended: {$ref: '#/components/schemas/Timestamp'}
+        detail_code: {type: string, pattern: '^[a-z][a-z0-9_]{1,63}$'}
+
+    TaskCreate:
+      type: object
+      additionalProperties: false
+      required: [kind, subject, dedupe_key, assignee_roles]
+      properties:
+        kind: {$ref: '#/components/schemas/TaskKind'}
+        subject: {$ref: '#/components/schemas/Subject'}
+        dedupe_key: {type: string, pattern: '^[a-z0-9_:.-]{3,128}$'}
+        assignee_roles:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: {enum: [admins, confirmers, subscribers_deliveries, subscribers_runs]}
+
+    Task:
+      type: object
+      required: [task_id, kind, subject, dedupe_key, state, assignees, created, closed, reminders_sent, last_reminded_at]
+      properties:
+        task_id: {$ref: '#/components/schemas/TaskId'}
+        kind: {$ref: '#/components/schemas/TaskKind'}
+        subject: {$ref: '#/components/schemas/Subject'}
+        dedupe_key: {type: string}
+        state: {$ref: '#/components/schemas/TaskState'}
+        assignees:
+          description: LIMS usernames resolved from the assignee roles.
+          type: array
+          items: {type: string}
+        created: {$ref: '#/components/schemas/Timestamp'}
+        closed: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+        reminders_sent: {type: integer, minimum: 0}
+        last_reminded_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+
+    TaskPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        state: {const: closed}
+        reminders_sent: {type: integer, minimum: 0}
+        last_reminded_at: {$ref: '#/components/schemas/Timestamp'}
+
+    NotificationClaim:
+      type: object
+      additionalProperties: false
+      required: [template, dedupe_key, fields]
+      properties:
+        template: {type: string, pattern: '^[a-z][a-z0-9_]{1,40}$'}
+        dedupe_key: {type: string, pattern: '^[a-z0-9_:.-]{3,128}$'}
+        fields:
+          description: Typed values for the template's fields; validated by the LIMS against templates.yaml.
+          type: object
+          additionalProperties: {type: [string, integer]}
+
+    Notification:
+      type: object
+      required: [notification_id, template, dedupe_key, state, mentions, thread_key, thread_ts, slack_ts, link]
+      properties:
+        notification_id: {$ref: '#/components/schemas/NotificationId'}
+        template: {type: string}
+        dedupe_key: {type: string}
+        state: {enum: [claimed, sent, failed]}
+        mentions:
+          description: Slack user ids to write as <@ID>.
+          type: array
+          items: {type: string, pattern: '^[UW][A-Z0-9]{6,}$'}
+        thread_key: {type: string}
+        thread_ts:
+          description: Slack ts of the thread's first message, or null to start a thread.
+          type: [string, 'null']
+        slack_ts: {type: [string, 'null']}
+        link: {type: string, pattern: '^https://'}
+
+    NotificationPatch:
+      type: object
+      additionalProperties: false
+      required: [state]
+      properties:
+        state: {enum: [sent, failed]}
+        slack_ts: {type: string, pattern: '^[0-9]+\.[0-9]+$'}
+
+    AutomationState:
+      type: object
+      required: [paused, max_concurrent_runs, updated_at]
+      properties:
+        paused: {type: boolean}
+        max_concurrent_runs:
+          description: Admin override of limits.max_concurrent_runs; null keeps the configured value.
+          oneOf: [{type: integer, minimum: 0}, {type: 'null'}]
+        updated_at: {$ref: '#/components/schemas/Timestamp'}

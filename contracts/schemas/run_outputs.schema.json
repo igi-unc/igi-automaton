@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:igi-automaton:contracts:run_outputs",
+  "title": "Run outputs",
+  "description": "<results_uri>_run/outputs.json, written on success only. Every file sits under the run's own results prefix.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "run_id", "files"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "run_id": {"$ref": "urn:igi-automaton:contracts:common#/$defs/run_id"},
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["uri", "md5", "kind"],
+        "properties": {
+          "uri": {"$ref": "urn:igi-automaton:contracts:common#/$defs/gcs_uri"},
+          "md5": {"$ref": "urn:igi-automaton:contracts:common#/$defs/md5_hex"},
+          "size": {"type": "integer", "minimum": 0},
+          "kind": {"description": "What the file is, e.g. qc_metrics, multiqc_html, somatic_vcf, report.", "type": "string", "pattern": "^[a-z][a-z0-9_.-]{1,63}$"},
+          "library_id": {"description": "Set when the file is about one input library.", "$ref": "urn:igi-automaton:contracts:common#/$defs/library_id"}
+        }
+      }
+    }
+  }
+}

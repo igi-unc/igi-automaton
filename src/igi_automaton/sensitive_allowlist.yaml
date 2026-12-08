@@ -1,0 +1,15 @@
+# Documented fictional values that may appear in either repository (build spec, Public repositories).
+# Add a value here only when it is invented or is a documented fictional example, and say which.
+
+participants:            # IGI patient ID -> UNC number, all fictional
+  P101: "316"            # worked example of the IGI Sample Nomenclature document
+  P102: "327"            # LIMS demo seed
+  P103: "341"            # LIMS demo seed
+  P104: "352"            # LIMS demo seed
+  P105: "901"            # synthetic participant IGI-SYN-SEQ-01
+  P106: "902"            # synthetic participant IGI-SYN-SEQ-02
+
+bucket_prefixes: [example-]          # gs:// buckets in docs, fixtures and examples
+email_domains: [example.org, example.com, anthropic.com, users.noreply.github.com]
+slack_ids: [C0EXAMPLE, U0EXAMPLE1, U0EXAMPLE2, U0EXAMPLE3]
+project_ids: [example-project]

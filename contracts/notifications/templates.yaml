@@ -1,0 +1,125 @@
+# Slack notification templates for #igi-notifications (build spec, Notifications).
+# Only typed fields from the closed set in schemas/notification_templates.schema.json may appear.
+# Never: sample IDs, file or folder names, URIs, dates, free text.
+# The LIMS resolves `mention` to <@SLACK_ID> using account.slack_user_id (POST /api/notifications).
+# Rendered message = text, then a LIMS link line, then the footer.
+
+schema_version: 1
+footer: "Automated message from IGI LIMS. Replies here are not read."
+link_text: "Open in IGI LIMS"
+
+templates:
+  delivery_ready:
+    description: Every listed file is promoted and proposals are ready.
+    fields:
+      delivery_id: {type: delivery_id}
+      vendor: {type: vendor_code}
+      libraries: {type: count}
+    text: "Delivery {delivery_id} from {vendor} is ready: {libraries} libraries to confirm."
+    mention: [subscribers_deliveries]
+    thread: "delivery:{delivery_id}"
+    link: "/deliveries/{delivery_id}"
+
+  delivery_attention:
+    description: A delivery is incomplete, has mismatched or unlisted files, or has no manifest.
+    fields:
+      delivery_id: {type: delivery_id}
+      vendor: {type: vendor_code}
+      files: {type: count}
+      problem:
+        type: choice
+        choices:
+          files_missing: "files missing"
+          files_mismatched: "files failed the checksum"
+          files_unlisted: "files not in any manifest"
+          no_manifest: "files with no manifest"
+    text: "Delivery {delivery_id} from {vendor} needs attention: {files} {problem}."
+    mention: [subscribers_deliveries]
+    thread: "delivery:{delivery_id}"
+    link: "/deliveries/{delivery_id}"
+
+  qc_finished:
+    fields:
+      participant: {type: participant}
+      run_id: {type: run_id}
+      passed: {type: count}
+      warned: {type: count}
+      failed: {type: count}
+    text: "QC for {participant}: {passed} passed, {warned} warned, {failed} failed."
+    mention: [confirmers]
+    thread: "participant:{participant}:qc"
+    link: "/runs/{run_id}"
+
+  identity_failed:
+    fields:
+      participant: {type: participant}
+      task_id: {type: task_id}
+    text: "Same-person check failed for {participant}. Workflows are blocked."
+    mention: [admins, confirmers]
+    thread: "participant:{participant}:qc"
+    link: "/tasks/{task_id}"
+
+  run_started:
+    fields:
+      workflow: {type: workflow}
+      run_id: {type: run_id}
+      participant: {type: participant}
+      libraries: {type: count}
+      bypassed: {type: count}
+    text: "{workflow} run {run_id} for {participant} started with {libraries} libraries, {bypassed} admitted by bypass."
+    mention: []
+    thread: "participant:{participant}:{workflow}"
+    link: "/runs/{run_id}"
+
+  run_finished:
+    fields:
+      workflow: {type: workflow}
+      run_id: {type: run_id}
+      participant: {type: participant}
+      state:
+        type: choice
+        choices:
+          succeeded: "succeeded"
+          failed: "failed"
+          cancelled: "was cancelled"
+    text: "{workflow} run {run_id} for {participant} {state}."
+    mention: [confirmers, subscribers_runs]
+    thread: "participant:{participant}:{workflow}"
+    link: "/runs/{run_id}"
+
+  task_opened:
+    description: A task that no other template announces (duplicate library type, withdrawn library, failed promotion, ...).
+    fields:
+      task_id: {type: task_id}
+      kind:
+        type: choice
+        choices: &task_kinds
+          delivery_incomplete: "a delivery is missing files"
+          delivery_no_manifest: "a delivery has no manifest"
+          file_mismatch: "a file failed its checksum"
+          file_unlisted: "a file is not in any manifest"
+          promotion_failed: "a verified file could not be copied"
+          identity_failed: "a same-person check failed"
+          duplicate_library_type: "two libraries share a type"
+          library_withdrawn: "a library used by runs was withdrawn"
+          library_blocked: "a library used by runs was blocked"
+          run_failed: "a run failed"
+          run_stale: "a run stopped reporting"
+          missing_slack_id: "a user has no Slack ID"
+    text: "Task {task_id} needs a person: {kind}."
+    mention: [task_assignees]
+    thread: "task:{task_id}"
+    link: "/tasks/{task_id}"
+
+  task_reminder:
+    description: An open task, mentioned again every task_reminder_hours, at most task_reminder_max times.
+    fields:
+      task_id: {type: task_id}
+      kind:
+        type: choice
+        choices: *task_kinds
+      reminder: {type: count}
+    text: "Reminder {reminder}: task {task_id} is still open: {kind}."
+    mention: [task_assignees]
+    thread: "task:{task_id}"
+    link: "/tasks/{task_id}"

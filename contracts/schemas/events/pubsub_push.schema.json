@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:igi-automaton:contracts:events:pubsub_push",
+  "title": "Pub/Sub push envelope",
+  "description": "Body of every Pub/Sub push request to the worker. Pub/Sub may deliver a message more than once: handlers recompute from LIMS state and are safe to repeat.",
+  "type": "object",
+  "required": ["message", "subscription"],
+  "properties": {
+    "message": {
+      "type": "object",
+      "required": ["messageId", "publishTime"],
+      "properties": {
+        "data": {"description": "Base64-encoded payload.", "type": "string", "contentEncoding": "base64"},
+        "attributes": {"type": "object", "additionalProperties": {"type": "string"}},
+        "messageId": {"type": "string", "minLength": 1},
+        "publishTime": {"type": "string", "format": "date-time"}
+      }
+    },
+    "subscription": {"type": "string", "pattern": "^projects/[^/]+/subscriptions/[^/]+$"}
+  }
+}

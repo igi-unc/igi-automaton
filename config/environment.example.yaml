@@ -1,0 +1,39 @@
+# EXAMPLE ONLY. Copy this OUTSIDE the repository, fill it in, and keep it there
+# (see docs/CONFIGURATION.md). Never commit a real project id, bucket name, URL, channel id or
+# vendor name. Secrets are named by Secret Manager secret id; their values never appear in a file.
+
+schema_version: 1
+name: sandbox
+kind: sandbox                      # make destroy refuses anything but sandbox
+
+gcp:
+  project_id: example-project
+  region: us-east1
+
+buckets:                           # bucket names are global: add a suffix if a name is taken
+  incoming: example-igi-incoming
+  data: example-igi-data
+  workflows: example-igi-workflows
+  results: example-igi-results
+  refs: example-igi-refs
+
+lims:
+  url: https://lims.example.org
+  api_token_secret: lims-api-write-token
+
+slack:
+  enabled: false                   # true once a person has installed the Slack app
+  # channel_id: C0EXAMPLE
+  # bot_token_secret: slack-bot-token
+
+artifact_registry:
+  repository: igi
+
+vendors:
+  - code: VND-A                    # invented code; the vendor's name stays out of every file
+    folder: vnd-a
+
+overrides:                         # e.g. for make e2e
+  timeouts: {manifest_missing_hours: 0.05, no_manifest_hours: 0.05}
+  workflows:
+    lens: {quiet_minutes: 1}

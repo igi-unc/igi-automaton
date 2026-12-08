@@ -1,0 +1,10 @@
+# gitleaks defaults, plus one narrow allowance: run idempotency keys are SHA-256 hashes of public
+# run inputs (contracts/README.md), not credentials. Only a field literally named idempotency_key
+# holding exactly 64 lowercase hex characters is allowed. Nothing else is allow-listed.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "run idempotency keys (sha256 of workflow, version, library ids, params)"
+regexTarget = "line"
+regexes = ['''^\s*"?idempotency_key"?\s*:\s*"?[0-9a-f]{64}"?,?\s*$''']

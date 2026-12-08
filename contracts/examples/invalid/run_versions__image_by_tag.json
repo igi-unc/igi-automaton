@@ -1,0 +1,1 @@
+{"schema_version": 1, "run_id": "r-000184", "workflow": {"name": "lens", "version": "2.0.0-dev"}, "engine": {"name": "nextflow", "version": "24.10.4"}, "runner_image": "example.org/raft-runner:latest", "images": [], "references": []}

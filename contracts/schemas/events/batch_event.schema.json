@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:igi-automaton:contracts:events:batch_event",
+  "title": "Batch job state change (POST /events/batch)",
+  "description": "A Google Batch job notification (Message.type JOB_STATE_CHANGED). The event is a wake-up only: the worker reads the job's current state from the Batch API and never acts on the state in the message, so a late, repeated or out-of-order event changes nothing. State values are from the Batch v1 API (JobStatus.State, TaskStatus.State) as shipped in Google Cloud SDK 579. ATTRIBUTE KEY NAMES ARE UNVERIFIED: WP1 confirms them against a real job in the sandbox and changes this schema through WP0 if they differ.",
+  "allOf": [
+    {"$ref": "urn:igi-automaton:contracts:events:pubsub_push"},
+    {
+      "properties": {
+        "message": {
+          "required": ["attributes"],
+          "properties": {
+            "attributes": {
+              "type": "object",
+              "required": ["JobName"],
+              "properties": {
+                "Type": {"enum": ["JOB_STATE_CHANGED", "TASK_STATE_CHANGED"]},
+                "JobName": {"type": "string", "pattern": "^projects/[^/]+/locations/[^/]+/jobs/[^/]+$"},
+                "JobUID": {"type": "string"},
+                "NewJobState": {"enum": ["STATE_UNSPECIFIED", "QUEUED", "SCHEDULED", "RUNNING", "SUCCEEDED", "FAILED",
+                                         "DELETION_IN_PROGRESS", "CANCELLATION_IN_PROGRESS", "CANCELLED"]},
+                "NewTaskState": {"enum": ["STATE_UNSPECIFIED", "PENDING", "ASSIGNED", "RUNNING", "FAILED", "SUCCEEDED", "UNEXECUTED"]},
+                "TaskName": {"type": "string"}
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

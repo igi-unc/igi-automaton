@@ -56,8 +56,8 @@ bootstrap: env-check
 	@P=$(call envget,e['gcp']['project_id']); R=$(call envget,e['gcp']['region']); B=$(call envget,e['state_bucket']); \
 	if gcloud storage buckets describe gs://$$B --project $$P >/dev/null 2>&1; then echo "state bucket exists"; else \
 	gcloud storage buckets create gs://$$B --project $$P --location $$R --uniform-bucket-level-access \
-	  --public-access-prevention --update-labels=app=igi-automaton,component=tfstate && \
-	gcloud storage buckets update gs://$$B --versioning; fi
+	  --public-access-prevention --default-storage-class=STANDARD && \
+	gcloud storage buckets update gs://$$B --versioning --update-labels=app=igi-automaton,component=tfstate; fi
 
 init: env-check
 	$(TF) -chdir=$(TFDIR) init -input=false -reconfigure \

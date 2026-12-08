@@ -29,7 +29,6 @@ locals {
     { member = "runner", role = "roles/logging.logWriter" },
     { member = "runner", role = "roles/batch.jobsEditor" }, # the head job launches its task jobs
     { member = "worker", role = "roles/batch.jobsEditor" }, # launch and cancel head jobs
-    { member = "lims", role = "roles/cloudsql.client" },
     { member = "refstager", role = "roles/batch.agentReporter" },
     { member = "refstager", role = "roles/logging.logWriter" },
   ]

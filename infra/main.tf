@@ -34,7 +34,8 @@ resource "google_project_service" "apis" {
     "artifactregistry.googleapis.com", "batch.googleapis.com", "cloudbuild.googleapis.com",
     "cloudscheduler.googleapis.com", "compute.googleapis.com", "iam.googleapis.com",
     "logging.googleapis.com", "pubsub.googleapis.com", "run.googleapis.com",
-    "secretmanager.googleapis.com", "sqladmin.googleapis.com", "storage.googleapis.com",
+    "secretmanager.googleapis.com", "servicenetworking.googleapis.com", "sqladmin.googleapis.com",
+    "storage.googleapis.com",
   ])
   service            = each.value
   disable_on_destroy = false

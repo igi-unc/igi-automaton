@@ -41,3 +41,7 @@ Each is built so that changing it is a contract change, not a redesign.
   (2026-12-08). Production requires `least_privilege`; the schema enforces it.
 - Project services are never disabled on destroy (they may be shared).
 - The data bucket's retention policy is set in production but never locked by Terraform.
+- Open: should the LIMS be reachable only from UNC's network and VPN (tablets on campus included)?
+  If so: an external HTTPS load balancer in front of the LIMS with a Cloud Armor allow-list of UNC's
+  ranges (from UNC ITS), and/or Identity-Aware Proxy with institutional accounts. Neither needs the
+  VPC, which holds only the database. Not available in `shared_editor` mode.

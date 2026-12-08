@@ -18,6 +18,7 @@ make destroy ENV=sandbox     # sandbox only
 | `iam.tf` | one service account per component, project-level roles, data-access audit logs |
 | `vendors.tf` | one account per vendor, create/delete in its own incoming folder only |
 | `messaging.tf` | Pub/Sub topics and push subscriptions, storage notifications, dead letters, the tick |
+| `network.tf` | IGI's VPC; private services access so Cloud SQL has a private address only |
 | `services.tf` | Artifact Registry, secrets, Cloud SQL, the LIMS and worker on Cloud Run |
 
 ## `iam_mode`

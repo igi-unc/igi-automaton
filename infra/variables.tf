@@ -15,6 +15,18 @@ variable "images" {
   }
 }
 
+variable "network" {
+  description = "Address ranges of IGI's VPC: its subnet and the range reserved for Google services (Cloud SQL). They must not overlap any network this VPC is later peered with."
+  type = object({
+    subnet   = string
+    services = string
+  })
+  default = {
+    subnet   = "10.80.0.0/24"
+    services = "10.81.0.0/20"
+  }
+}
+
 variable "tick_minutes" {
   description = "Scheduler tick for the worker (config/workflows.yaml timeouts.tick_minutes)."
   type        = number

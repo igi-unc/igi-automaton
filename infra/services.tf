@@ -43,7 +43,7 @@ resource "random_password" "db" {
 }
 
 locals {
-  db_url = "postgresql://lims:${random_password.db.result}@/lims?host=/cloudsql/${google_sql_database_instance.lims.connection_name}"
+  db_url = "postgresql://lims:${random_password.db.result}@${google_sql_database_instance.lims.private_ip_address}:5432/lims?sslmode=require"
   generated = {
     lims_api_token    = random_password.api_token.result
     lims_secret_key   = random_password.secret_key.result
@@ -77,8 +77,8 @@ resource "google_secret_manager_secret_iam_member" "access" {
 }
 
 # ---------------------------------------------------------------- LIMS database
-# PostgreSQL on Cloud SQL. No authorised networks: the only way in is the Cloud SQL connector
-# that Cloud Run mounts, which authenticates the LIMS service account.
+# PostgreSQL on Cloud SQL with a private address only, reachable from IGI's VPC (network.tf);
+# connections must use TLS.
 
 resource "google_sql_database_instance" "lims" {
   name                = "${local.prefix}-lims"
@@ -95,15 +95,16 @@ resource "google_sql_database_instance" "lims" {
       point_in_time_recovery_enabled = local.is_prod
     }
     ip_configuration {
-      ipv4_enabled = true
-      ssl_mode     = "ENCRYPTED_ONLY"
+      ipv4_enabled    = false
+      private_network = google_compute_network.igi.id
+      ssl_mode        = "ENCRYPTED_ONLY"
     }
     database_flags {
       name  = "cloudsql.iam_authentication"
       value = "on"
     }
   }
-  depends_on = [google_project_service.apis]
+  depends_on = [google_service_networking_connection.services]
 }
 
 resource "google_sql_database" "lims" {
@@ -144,18 +145,15 @@ resource "google_cloud_run_v2_service" "lims" {
       min_instance_count = 0
       max_instance_count = 3
     }
-    volumes {
-      name = "cloudsql"
-      cloud_sql_instance {
-        instances = [google_sql_database_instance.lims.connection_name]
+    vpc_access {
+      egress = "PRIVATE_RANGES_ONLY"
+      network_interfaces {
+        network    = google_compute_network.igi.id
+        subnetwork = google_compute_subnetwork.igi.id
       }
     }
     containers {
       image = var.images.lims
-      volume_mounts {
-        name       = "cloudsql"
-        mount_path = "/cloudsql"
-      }
       env {
         name  = "LIMS_ATTACHMENT_BUCKET"
         value = google_storage_bucket.b["attachments"].name

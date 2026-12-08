@@ -44,14 +44,15 @@ GCS = re.compile(r"gs://([a-z0-9][a-z0-9._-]{1,61}[a-z0-9])")
 SLACK_ID = re.compile(r"(?<![A-Za-z0-9])([UCWG][A-Z0-9]{8,11})(?![A-Za-z0-9])")
 SLACK_SECRET = re.compile(r"xox[abposr]-[A-Za-z0-9-]{10,}|hooks\.slack\.com/(services|workflows)/[A-Za-z0-9/_-]+")
 SA_EMAIL = re.compile(r"[a-z0-9-]+@([a-z0-9-]+)\.iam\.gserviceaccount\.com")
-EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
+# The last label must be letters, so npm specs such as pkg@3.3.3 are not addresses.
+EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})(?![A-Za-z0-9.-])")
 PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 
 
 def load_allowlist() -> dict:
     data = yaml.safe_load(ALLOWLIST.read_text())
     data["pairs"] = {(p[1:], u) for p, u in data["participants"].items()}
-    data["uncs"] = set(data["participants"].values())
+    data["uncs"] = set(data["participants"].values()) | set(data.get("unc_numbers", []))
     return data
 
 
@@ -84,7 +85,8 @@ def scan_text(text: str, allow: dict, deny: list[str]) -> list[tuple[int, str, s
                 found.append((n, "unc-id", m.group(0)))
         for m in GCS.finditer(line):
             bucket = m.group(1)
-            if not any(bucket.startswith(p) for p in allow["bucket_prefixes"]):
+            if bucket not in allow.get("bucket_names", []) and \
+                    not any(bucket.startswith(p) for p in allow["bucket_prefixes"]):
                 found.append((n, "gcs-bucket", m.group(0)))
         for m in SLACK_ID.finditer(line):
             tok = m.group(1)

@@ -53,6 +53,14 @@ def test_emails_and_service_accounts():
     assert rules("Co-Authored-By: Claude <noreply@anthropic.com>") == []
 
 
+def test_package_specs_and_git_remotes_are_not_emails():
+    assert rules("barcode-detector@3.2.3 and git@github.com:org/repo.git") == []
+
+
+def test_placeholder_bucket():
+    assert rules("uri = gs://bucket/path") == []
+
+
 def test_private_key():
     assert rules("-----BEGIN " + "PRIVATE KEY-----") == ["private-key"]
 

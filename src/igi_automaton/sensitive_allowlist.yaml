@@ -8,8 +8,13 @@ participants:            # IGI patient ID -> UNC number, all fictional
   P104: "352"            # LIMS demo seed
   P105: "901"            # synthetic participant IGI-SYN-SEQ-01
   P106: "902"            # synthetic participant IGI-SYN-SEQ-02
+  P001: "316"            # the document's worked example under its v2 patient number (igi-lims screenshots)
+  P007: "001"            # igi-lims ID parser test value
+
+unc_numbers: ["400"]     # lone UNC IDs used as test values (igi-lims tests)
 
 bucket_prefixes: [example-]          # gs:// buckets in docs, fixtures and examples
-email_domains: [example.org, example.com, anthropic.com, users.noreply.github.com]
+bucket_names: [bucket]               # the literal placeholder gs://bucket
+email_domains: [example.org, example.com, anthropic.com, github.com]   # github.com: git@github.com remotes and noreply addresses
 slack_ids: [C0EXAMPLE, U0EXAMPLE1, U0EXAMPLE2, U0EXAMPLE3]
 project_ids: [example-project]

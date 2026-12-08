@@ -1,0 +1,14 @@
+{
+ "message": {
+  "data": "Sm9iIHN0YXRlIGNoYW5nZWQ=",
+  "attributes": {
+   "Type": "JOB_STATE_CHANGED",
+   "JobName": "projects/example-project/locations/us-east1/jobs/igi-r-000184-1",
+   "JobUID": "igi-r-000184-1-0000",
+   "NewJobState": "SUCCEEDED"
+  },
+  "messageId": "100000000000002",
+  "publishTime": "2026-12-08T18:00:01.000Z"
+ },
+ "subscription": "projects/example-project/subscriptions/igi-worker-batch"
+}

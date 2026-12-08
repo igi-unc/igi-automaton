@@ -1,0 +1,13 @@
+{
+ "kind": "storage#object",
+ "bucket": "example-igi-incoming",
+ "name": "vnd-a/delivery-0001/lib1_R1.fastq.gz",
+ "generation": "1733670000000001",
+ "metageneration": "1",
+ "size": "1048576",
+ "crc32c": "AAAAAA==",
+ "componentCount": 4,
+ "contentType": "application/gzip",
+ "timeCreated": "2026-12-08T15:00:00.000Z",
+ "updated": "2026-12-08T15:00:00.000Z"
+}

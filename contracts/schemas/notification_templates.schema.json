@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:igi-automaton:contracts:notification_templates",
+  "title": "Slack notification templates",
+  "description": "contracts/notifications/templates.yaml. Messages are built only from these fixed templates and typed fields; no text from a tool, file or error message is ever passed through. Field types are a closed set, none of which can hold a sample ID, file or folder name, URI, date or free text.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "footer", "link_text", "templates"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "footer": {"description": "Last line of every message: says it is automated and comes from IGI LIMS.", "type": "string", "pattern": "(?i)automated.*IGI LIMS|IGI LIMS.*automated"},
+    "link_text": {"type": "string", "minLength": 1, "maxLength": 40},
+    "templates": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {"pattern": "^[a-z][a-z0-9_]{1,40}$"},
+      "additionalProperties": {"$ref": "#/$defs/template"}
+    }
+  },
+  "$defs": {
+    "template": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fields", "text", "mention", "thread", "link"],
+      "properties": {
+        "description": {"type": "string"},
+        "fields": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"pattern": "^[a-z][a-z0-9_]{0,30}$"},
+          "additionalProperties": {"$ref": "#/$defs/field"}
+        },
+        "text": {"description": "Uses {field} placeholders only.", "type": "string", "minLength": 1, "maxLength": 300},
+        "mention": {
+          "description": "Who the LIMS resolves to <@SLACK_ID> mentions.",
+          "type": "array", "uniqueItems": true,
+          "items": {"enum": ["subscribers_deliveries", "subscribers_runs", "confirmers", "admins", "task_assignees"]}
+        },
+        "thread": {"description": "Thread key; messages with the same key share a Slack thread.", "type": "string", "pattern": "^[a-z]+(:\\{[a-z_]+\\}|:[a-z]+)+$"},
+        "link": {"description": "LIMS path, opaque ids only.", "type": "string", "pattern": "^/(deliveries|runs|tasks|participants)/\\{[a-z_]+\\}$"}
+      }
+    },
+    "field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": {"enum": ["delivery_id", "run_id", "task_id", "participant", "vendor_code", "lims_number", "workflow", "count", "choice"]},
+        "choices": {
+          "description": "For type choice: allowed value -> the words printed.",
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"pattern": "^[a-z][a-z0-9_]*$"},
+          "additionalProperties": {"type": "string", "pattern": "^[A-Za-z -]{1,40}$"}
+        }
+      },
+      "if": {"properties": {"type": {"const": "choice"}}},
+      "then": {"required": ["choices"]},
+      "else": {"not": {"required": ["choices"]}}
+    }
+  }
+}

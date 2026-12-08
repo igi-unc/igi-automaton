@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:igi-automaton:contracts:run_spec",
+  "title": "Run spec",
+  "description": "The single input to a runner. The worker writes it to <results_uri>_run/run_spec.json and starts one Batch job running `runner --spec <uri>`. Starting the same spec again resumes the run.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "run_id", "attempt", "workflow", "version", "runner", "participant",
+               "idempotency_key", "libraries", "workflows_uri", "results_uri", "params", "bypasses"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "run_id": {"$ref": "urn:igi-automaton:contracts:common#/$defs/run_id"},
+    "attempt": {"description": "1 for an automatic launch; a retry from the LIMS is the next attempt of the same inputs.", "type": "integer", "minimum": 1},
+    "workflow": {"$ref": "urn:igi-automaton:contracts:common#/$defs/workflow_name"},
+    "version": {"$ref": "urn:igi-automaton:contracts:common#/$defs/workflow_version"},
+    "runner": {"$ref": "urn:igi-automaton:contracts:common#/$defs/runner_name"},
+    "participant": {"$ref": "urn:igi-automaton:contracts:common#/$defs/participant_id"},
+    "idempotency_key": {
+      "description": "Hash of workflow, version, sorted input library ids and params; see contracts/README.md and igi_automaton.contracts.idempotency_key.",
+      "$ref": "urn:igi-automaton:contracts:common#/$defs/sha256_hex"
+    },
+    "supersedes": {"$ref": "urn:igi-automaton:contracts:common#/$defs/run_id"},
+    "libraries": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["library_id", "lims_number", "library_type", "files"],
+        "properties": {
+          "library_id": {"$ref": "urn:igi-automaton:contracts:common#/$defs/library_id"},
+          "lims_number": {"$ref": "urn:igi-automaton:contracts:common#/$defs/lims_number"},
+          "library_type": {"$ref": "urn:igi-automaton:contracts:common#/$defs/library_type"},
+          "output_id": {"$ref": "urn:igi-automaton:contracts:common#/$defs/output_id"},
+          "files": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["uri", "md5"],
+              "properties": {
+                "uri": {"$ref": "urn:igi-automaton:contracts:common#/$defs/gcs_uri"},
+                "md5": {"$ref": "urn:igi-automaton:contracts:common#/$defs/md5_hex"},
+                "size": {"type": "integer", "minimum": 0},
+                "canonical_name": {
+                  "description": "The v2.3 file name (SampleID_Tag_OutputID...) the runner may stage the file under. The object in the data bucket keeps its original name.",
+                  "type": "string", "maxLength": 255
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "workflows_uri": {"$ref": "urn:igi-automaton:contracts:common#/$defs/gcs_prefix"},
+    "results_uri": {"$ref": "urn:igi-automaton:contracts:common#/$defs/gcs_prefix"},
+    "params": {"type": "object"},
+    "bypasses": {
+      "description": "Every bypass that applies to these libraries or to this launch, so the record travels with the results.",
+      "type": "array",
+      "items": {"$ref": "urn:igi-automaton:contracts:common#/$defs/bypass"}
+    }
+  }
+}

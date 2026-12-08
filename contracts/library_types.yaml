@@ -1,0 +1,198 @@
+# The library_type code list: the one vocabulary shared by the LIMS, the worker and the RAFT
+# manifest builder (build spec, "Library types"). `make deploy` loads it into the LIMS code list.
+#
+# Each code maps to exactly one IGI Sample Nomenclature v2.3 assay output tag
+# (<ROLE>-<ASSAY>-<PLATFORM>, v2.3 Section 3). The mapping is one-to-one; tests enforce it.
+#
+# role: T or N, as v2.3 defines it: the role in the analysis, set per output and never worked out
+#   from the tube's specimen code (in the AML cohort blood and marrow are tumor specimens).
+#   The library type a user confirms is that per-output setting.
+# accepted_materials: v2.3 material codes of the tube handed to the facility that are expected for
+#   this type. A confirmed tube whose material is not listed is an association-check disagreement:
+#   the user states a reason (LIMS override pattern). Proposed defaults; the lab may extend them.
+# lens_minimum_set: which slot of the LENS minimum set the type can fill, or null.
+# raft_prefix: the RAFT Run_Name prefix (ad abnormal DNA, nd normal DNA, ar abnormal RNA).
+#
+# Gap noted for the lead: v2.3 lists T-SCVDJ-ONT, which has no LENS v2.0.0-dev input type.
+
+schema_version: 1
+library_types:
+  - code: ad-wes-tumor
+    description: Tumor DNA, whole exome, Illumina short-read
+    raft_prefix: ad
+    role: T
+    assay: WES
+    platform: ILM
+    tag: T-WES-ILM
+    analyte: DNA
+    single_cell: false
+    lens_minimum_set: tumor_dna
+    accepted_materials: [DNA, LIB]
+
+  - code: nd-wes-normal
+    description: Normal (germline) DNA, whole exome, Illumina short-read
+    raft_prefix: nd
+    role: N
+    assay: WES
+    platform: ILM
+    tag: N-WES-ILM
+    analyte: DNA
+    single_cell: false
+    lens_minimum_set: normal_dna
+    accepted_materials: [DNA, LIB]
+
+  - code: ad-wgs-tumor
+    description: Tumor DNA, whole genome, Illumina short-read
+    raft_prefix: ad
+    role: T
+    assay: WGS
+    platform: ILM
+    tag: T-WGS-ILM
+    analyte: DNA
+    single_cell: false
+    lens_minimum_set: tumor_dna
+    accepted_materials: [DNA, LIB]
+
+  - code: nd-wgs-normal
+    description: Normal (germline) DNA, whole genome, Illumina short-read
+    raft_prefix: nd
+    role: N
+    assay: WGS
+    platform: ILM
+    tag: N-WGS-ILM
+    analyte: DNA
+    single_cell: false
+    lens_minimum_set: normal_dna
+    accepted_materials: [DNA, LIB]
+
+  - code: ar-rna-tumor
+    description: Tumor bulk RNA-seq, Illumina short-read
+    raft_prefix: ar
+    role: T
+    assay: RNASEQ
+    platform: ILM
+    tag: T-RNASEQ-ILM
+    analyte: RNA
+    single_cell: false
+    lens_minimum_set: tumor_rna
+    accepted_materials: [RNA, LIB]
+
+  - code: ar-gex-tumor
+    description: Tumor sample, single-cell RNA (10x gene expression), Illumina short-read
+    raft_prefix: ar
+    role: T
+    assay: SCRNA
+    platform: ILM
+    tag: T-SCRNA-ILM
+    analyte: RNA
+    single_cell: true
+    lens_minimum_set: null
+    accepted_materials: [SCS, CPU, CDN, LIB]
+
+  - code: ar-tcr-tumor
+    description: Tumor sample, single-cell V(D)J (10x TCR), Illumina short-read
+    raft_prefix: ar
+    role: T
+    assay: SCVDJ
+    platform: ILM
+    tag: T-SCVDJ-ILM
+    analyte: RNA
+    single_cell: true
+    lens_minimum_set: null
+    accepted_materials: [SCS, CPU, CDN, LIB]
+
+  - code: ad-ont-wgs-tumor
+    description: Tumor DNA, whole genome, ONT long-read
+    raft_prefix: ad
+    role: T
+    assay: WGS
+    platform: ONT
+    tag: T-WGS-ONT
+    analyte: DNA
+    single_cell: false
+    lens_minimum_set: null
+    accepted_materials: [HMD, DNA, LIB]
+
+  - code: nd-ont-wgs-normal
+    description: Normal (germline) DNA, whole genome, ONT long-read
+    raft_prefix: nd
+    role: N
+    assay: WGS
+    platform: ONT
+    tag: N-WGS-ONT
+    analyte: DNA
+    single_cell: false
+    lens_minimum_set: null
+    accepted_materials: [HMD, DNA, LIB]
+
+  - code: ar-ont-bulk-rna
+    description: Tumor bulk RNA, ONT long-read
+    raft_prefix: ar
+    role: T
+    assay: RNASEQ
+    platform: ONT
+    tag: T-RNASEQ-ONT
+    analyte: RNA
+    single_cell: false
+    lens_minimum_set: null
+    accepted_materials: [HMR, RNA, CDN, LIB]
+
+  - code: ar-ont-sc-rna
+    description: Tumor sample, single-cell RNA (10x library), ONT long-read
+    raft_prefix: ar
+    role: T
+    assay: SCRNA
+    platform: ONT
+    tag: T-SCRNA-ONT
+    analyte: RNA
+    single_cell: true
+    lens_minimum_set: null
+    accepted_materials: [SCS, CPU, CDN, LIB]
+
+  - code: ad-hifi-wgs-tumor
+    description: Tumor DNA, whole genome, PacBio HiFi long-read
+    raft_prefix: ad
+    role: T
+    assay: WGS
+    platform: PCB
+    tag: T-WGS-PCB
+    analyte: DNA
+    single_cell: false
+    lens_minimum_set: null
+    accepted_materials: [HMD, DNA, LIB]
+
+  - code: nd-hifi-wgs-normal
+    description: Normal (germline) DNA, whole genome, PacBio HiFi long-read
+    raft_prefix: nd
+    role: N
+    assay: WGS
+    platform: PCB
+    tag: N-WGS-PCB
+    analyte: DNA
+    single_cell: false
+    lens_minimum_set: null
+    accepted_materials: [HMD, DNA, LIB]
+
+  - code: ar-kinnex-bulk
+    description: Tumor bulk RNA, PacBio Kinnex full-length
+    raft_prefix: ar
+    role: T
+    assay: RNASEQ
+    platform: PCB
+    tag: T-RNASEQ-PCB
+    analyte: RNA
+    single_cell: false
+    lens_minimum_set: null
+    accepted_materials: [HMR, RNA, CDN, LIB]
+
+  - code: ar-kinnex-sc
+    description: Tumor sample, single-cell RNA, PacBio Kinnex
+    raft_prefix: ar
+    role: T
+    assay: SCRNA
+    platform: PCB
+    tag: T-SCRNA-PCB
+    analyte: RNA
+    single_cell: true
+    lens_minimum_set: null
+    accepted_materials: [SCS, CPU, CDN, LIB]

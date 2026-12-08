@@ -1,0 +1,11 @@
+# Lets igi-lims (and any other IGI repository) use the same guard:
+#   - repo: https://github.com/igi-unc/igi-automaton
+#     rev: <tag>
+#     hooks:
+#       - id: igi-check-sensitive
+- id: igi-check-sensitive
+  name: participant data and environment details
+  description: Refuse sample IDs, UNC IDs, real bucket names, Slack ids and secrets in a public repository.
+  entry: igi-check-sensitive
+  language: python
+  types: [text]

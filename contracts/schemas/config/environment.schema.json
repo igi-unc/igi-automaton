@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:igi-automaton:contracts:config:environment",
+  "title": "Environment configuration",
+  "description": "One file per environment (sandbox, production, ...). The real files live OUTSIDE this repository (Secret Manager or a private location the human lead names); the repository holds only config/environment.example.yaml. Holds names and pointers, never a secret value: secrets are referenced by Secret Manager secret id.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "name", "kind", "gcp", "buckets", "lims", "slack", "artifact_registry", "vendors"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "name": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,20}$"},
+    "kind": {"description": "`make destroy` refuses anything but sandbox.", "enum": ["sandbox", "production"]},
+    "gcp": {
+      "type": "object", "additionalProperties": false, "required": ["project_id", "region"],
+      "properties": {
+        "project_id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{4,28}[a-z0-9]$"},
+        "region": {"type": "string", "pattern": "^[a-z]+-[a-z]+[0-9]$"}
+      }
+    },
+    "buckets": {
+      "type": "object", "additionalProperties": false,
+      "required": ["incoming", "data", "workflows", "results", "refs"],
+      "properties": {
+        "incoming": {"$ref": "#/$defs/bucket"},
+        "data": {"$ref": "#/$defs/bucket"},
+        "workflows": {"$ref": "#/$defs/bucket"},
+        "results": {"$ref": "#/$defs/bucket"},
+        "refs": {"$ref": "#/$defs/bucket"}
+      }
+    },
+    "lims": {
+      "type": "object", "additionalProperties": false, "required": ["url", "api_token_secret"],
+      "properties": {
+        "url": {"type": "string", "pattern": "^https://"},
+        "api_token_secret": {"$ref": "#/$defs/secret_id"}
+      }
+    },
+    "slack": {
+      "type": "object", "additionalProperties": false, "required": ["enabled"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "channel_id": {"type": "string", "pattern": "^[CG][A-Z0-9]{6,}$"},
+        "bot_token_secret": {"$ref": "#/$defs/secret_id"}
+      },
+      "if": {"properties": {"enabled": {"const": true}}},
+      "then": {"required": ["channel_id", "bot_token_secret"]}
+    },
+    "artifact_registry": {
+      "type": "object", "additionalProperties": false, "required": ["repository"],
+      "properties": {"repository": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$"}}
+    },
+    "vendors": {
+      "description": "One entry per vendor credential. Codes are invented (VND-A); the incoming folder defaults to the lowercased code.",
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["code"],
+        "properties": {
+          "code": {"$ref": "urn:igi-automaton:contracts:common#/$defs/vendor_code"},
+          "folder": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,30}$"},
+          "active": {"type": "boolean"}
+        }
+      }
+    },
+    "overrides": {
+      "description": "Per-environment changes to config/workflows.yaml, e.g. short timeouts for e2e tests.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "limits": {"type": "object"},
+        "timeouts": {"type": "object"},
+        "workflows": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object", "additionalProperties": false,
+            "properties": {"quiet_minutes": {"type": "integer", "minimum": 0}, "auto": {"type": "boolean"}, "runner": {"$ref": "urn:igi-automaton:contracts:common#/$defs/runner_name"}}
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "bucket": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{1,61}[a-z0-9]$"},
+    "secret_id": {"description": "Secret Manager secret id (not its value).", "type": "string", "pattern": "^[A-Za-z0-9_-]{1,255}$"}
+  }
+}

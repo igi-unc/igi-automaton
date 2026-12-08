@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:igi-automaton:contracts:events:tick",
+  "title": "Scheduler tick (POST /tick)",
+  "description": "Sent by Cloud Scheduler every tick_minutes (default 2) with OIDC authentication. The body carries no state; the worker re-evaluates timeouts, quiet windows, queued runs, retention, reminders and anything an event missed.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "source": {"const": "scheduler"}
+  }
+}

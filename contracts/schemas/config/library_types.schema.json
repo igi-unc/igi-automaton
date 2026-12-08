@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:igi-automaton:contracts:config:library_types",
+  "title": "library_type code list",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "library_types"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "library_types": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "description", "raft_prefix", "role", "assay", "platform", "tag", "analyte",
+                     "single_cell", "lens_minimum_set", "accepted_materials"],
+        "properties": {
+          "code": {"$ref": "urn:igi-automaton:contracts:common#/$defs/library_type"},
+          "description": {"type": "string", "minLength": 1},
+          "raft_prefix": {"enum": ["ad", "nd", "ar", "nr"]},
+          "role": {"enum": ["T", "N"]},
+          "assay": {"enum": ["WGS", "WES", "RNASEQ", "SCRNA", "SCVDJ", "IPEP1", "IPEP2"]},
+          "platform": {"enum": ["ILM", "ONT", "PCB", "LCMS"]},
+          "tag": {"$ref": "urn:igi-automaton:contracts:common#/$defs/assay_tag"},
+          "analyte": {"enum": ["DNA", "RNA"]},
+          "single_cell": {"type": "boolean"},
+          "lens_minimum_set": {"enum": ["tumor_dna", "normal_dna", "tumor_rna", null]},
+          "accepted_materials": {
+            "type": "array", "minItems": 1, "uniqueItems": true,
+            "items": {"enum": ["CPU", "FRZ", "SCS", "HMD", "HMR", "DNA", "RNA", "CFD", "CDN", "LIB", "PEP", "SNF", "OCT", "FFP"]}
+          }
+        }
+      }
+    }
+  }
+}

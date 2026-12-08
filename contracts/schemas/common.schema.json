@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:igi-automaton:contracts:common",
+  "title": "Shared definitions",
+  "description": "Identifiers and value types used by every IGI automation contract. None of them can hold a sample ID: tubes are named by LIMS number only.",
+  "$defs": {
+    "participant_id": {
+      "description": "IGI patient ID (nomenclature v2.3, PNNN). Safe for Slack.",
+      "type": "string", "pattern": "^P[0-9]{3}$"
+    },
+    "lims_number": {
+      "description": "Six-digit LIMS number of a tube, zero-padded. Not PHI. Never a sample ID.",
+      "type": "string", "pattern": "^[0-9]{6}$"
+    },
+    "output_id": {
+      "description": "Nomenclature v2.3 assay output ID issued by the LIMS: SQ or MS + 5 digits.",
+      "type": "string", "pattern": "^(SQ|MS)[0-9]{5}$"
+    },
+    "assay_tag": {
+      "description": "Nomenclature v2.3 assay output tag ROLE-ASSAY-PLATFORM.",
+      "type": "string", "pattern": "^[TN]-[A-Z0-9]{3,6}-[A-Z]{3,4}$"
+    },
+    "library_id": {"type": "integer", "minimum": 1},
+    "delivery_id": {"type": "string", "pattern": "^d-[0-9]{4,}$"},
+    "run_id": {"type": "string", "pattern": "^r-[0-9]{6,}$"},
+    "task_id": {"type": "string", "pattern": "^t-[0-9]{6,}$"},
+    "bypass_id": {"type": "string", "pattern": "^b-[0-9]{6,}$"},
+    "notification_id": {"type": "string", "pattern": "^n-[0-9]{6,}$"},
+    "vendor_code": {
+      "description": "Invented code for a vendor credential, e.g. VND-A. Never the vendor's name.",
+      "type": "string", "pattern": "^[A-Z][A-Z0-9-]{1,15}$"
+    },
+    "workflow_name": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{1,31}$"},
+    "workflow_version": {"type": "string", "pattern": "^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$"},
+    "runner_name": {"enum": ["raft", "cromwell", "stub"]},
+    "library_type": {
+      "description": "The library_type code list; must equal contracts/library_types.yaml (tested).",
+      "enum": [
+        "ad-wes-tumor", "nd-wes-normal", "ad-wgs-tumor", "nd-wgs-normal", "ar-rna-tumor",
+        "ar-gex-tumor", "ar-tcr-tumor", "ad-ont-wgs-tumor", "nd-ont-wgs-normal", "ar-ont-bulk-rna",
+        "ar-ont-sc-rna", "ad-hifi-wgs-tumor", "nd-hifi-wgs-normal", "ar-kinnex-bulk", "ar-kinnex-sc"
+      ]
+    },
+    "gcs_uri": {
+      "type": "string",
+      "pattern": "^gs://[a-z0-9][a-z0-9._-]{1,61}[a-z0-9](/.*)?$"
+    },
+    "gcs_prefix": {
+      "description": "A gs:// prefix; always ends with a slash.",
+      "type": "string",
+      "pattern": "^gs://[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]/(.*/)?$"
+    },
+    "md5_hex": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+    "sha256_hex": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "gate": {
+      "description": "The five gates of the build spec, Bypasses.",
+      "enum": ["delivery_verification", "association_check", "qc_status", "same_person", "launch_conditions"]
+    },
+    "subject": {
+      "description": "What a task, bypass or notification is about, by opaque id.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id"],
+      "properties": {
+        "type": {"enum": ["delivery", "delivery_file", "library", "participant", "run"]},
+        "id": {"type": ["string", "integer"]},
+        "workflow": {"$ref": "#/$defs/workflow_name"}
+      }
+    },
+    "bypass": {
+      "description": "One bypass record. Created only by a person in a browser session; never by a token.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bypass_id", "gate", "subject", "user", "reason", "time"],
+      "properties": {
+        "bypass_id": {"$ref": "#/$defs/bypass_id"},
+        "gate": {"$ref": "#/$defs/gate"},
+        "subject": {"$ref": "#/$defs/subject"},
+        "user": {"description": "LIMS username of the person who bypassed.", "type": "string", "minLength": 1, "maxLength": 64},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 2000},
+        "time": {"$ref": "#/$defs/timestamp"}
+      }
+    }
+  }
+}

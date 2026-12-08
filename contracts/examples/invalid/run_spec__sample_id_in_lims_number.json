@@ -1,0 +1,6 @@
+{"schema_version": 1, "run_id": "r-000184", "attempt": 1, "workflow": "lens", "version": "2.0.0-dev", "runner": "raft",
+ "participant": "P105", "idempotency_key": "0000000000000000000000000000000000000000000000000000000000000000",
+ "libraries": [{"library_id": 1, "lims_number": "IGI-SY-EXAMPLE", "library_type": "ad-wes-tumor",
+                "files": [{"uri": "gs://example-igi-data/x.fastq.gz", "md5": "0123456789abcdef0123456789abcdef"}]}],
+ "workflows_uri": "gs://example-igi-workflows/raft/lens/P105/", "results_uri": "gs://example-igi-results/P105/lens/r-000184/",
+ "params": {}, "bypasses": []}

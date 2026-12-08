@@ -1,0 +1,2 @@
+{"schema_version": 1, "run_id": "r-000184", "state": "failed", "updated": "2026-12-08T18:00:00Z",
+ "detail": {"code": "engine_failed", "message": "Process exited with status 137 after 3 attempts."}}

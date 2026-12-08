@@ -1,0 +1,286 @@
+# Artifact Registry, secrets, the LIMS database and the two Cloud Run services.
+
+resource "google_artifact_registry_repository" "images" {
+  location      = local.region
+  repository_id = local.env.artifact_registry.repository
+  format        = "DOCKER"
+  description   = "IGI LIMS, worker and runner images, referenced by digest."
+  depends_on    = [google_project_service.apis]
+}
+
+# ---------------------------------------------------------------- secrets
+# Internal secrets are generated here, so their values are also in Terraform state; the state
+# bucket is private and access-restricted for that reason. Secrets from outside (the Slack bot
+# token) are added by a person and never pass through Terraform.
+#
+# shared_editor mode: the Editor role cannot read secret values and no access can be granted, so
+# no secrets are created and the generated values are passed as plain service settings, readable
+# by anyone who can view the services. Sandbox with synthetic data only; switching to
+# least_privilege regenerates them (make rotate) and moves them into Secret Manager.
+
+resource "google_secret_manager_secret" "s" {
+  for_each  = local.least ? local.secrets : {}
+  secret_id = each.value
+  replication {
+    auto {}
+  }
+  depends_on = [google_project_service.apis]
+}
+
+resource "random_password" "api_token" {
+  length  = 48
+  special = false
+}
+
+resource "random_password" "secret_key" {
+  length  = 64
+  special = false
+}
+
+resource "random_password" "db" {
+  length  = 40
+  special = false
+}
+
+locals {
+  db_url = "postgresql://lims:${random_password.db.result}@/lims?host=/cloudsql/${google_sql_database_instance.lims.connection_name}"
+  generated = {
+    lims_api_token    = random_password.api_token.result
+    lims_secret_key   = random_password.secret_key.result
+    lims_database_url = local.db_url
+    environment       = file(var.environment_file)
+  }
+}
+
+resource "google_secret_manager_secret_version" "generated" {
+  for_each    = local.least ? local.generated : {}
+  secret      = google_secret_manager_secret.s[each.key].id
+  secret_data = each.value
+}
+
+locals {
+  secret_access = [
+    { secret = "lims_api_token", member = "lims" },
+    { secret = "lims_secret_key", member = "lims" },
+    { secret = "lims_database_url", member = "lims" },
+    { secret = "lims_api_token", member = "worker" },
+    { secret = "environment", member = "worker" },
+  ]
+  slack_access = local.slack_on && local.least ? [{ secret = "slack_bot_token", member = "worker" }] : []
+}
+
+resource "google_secret_manager_secret_iam_member" "access" {
+  for_each  = local.least ? { for a in concat(local.secret_access, local.slack_access) : "${a.secret}/${a.member}" => a } : {}
+  secret_id = google_secret_manager_secret.s[each.value.secret].id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${local.identity[each.value.member]}"
+}
+
+# ---------------------------------------------------------------- LIMS database
+# PostgreSQL on Cloud SQL. No authorised networks: the only way in is the Cloud SQL connector
+# that Cloud Run mounts, which authenticates the LIMS service account.
+
+resource "google_sql_database_instance" "lims" {
+  name                = "${local.prefix}-lims"
+  database_version    = "POSTGRES_16"
+  region              = local.region
+  deletion_protection = local.is_prod
+  settings {
+    tier              = local.db_tier
+    edition           = "ENTERPRISE"
+    availability_type = local.is_prod ? "REGIONAL" : "ZONAL"
+    user_labels       = local.labels
+    backup_configuration {
+      enabled                        = true
+      point_in_time_recovery_enabled = local.is_prod
+    }
+    ip_configuration {
+      ipv4_enabled = true
+      ssl_mode     = "ENCRYPTED_ONLY"
+    }
+    database_flags {
+      name  = "cloudsql.iam_authentication"
+      value = "on"
+    }
+  }
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_sql_database" "lims" {
+  name     = "lims"
+  instance = google_sql_database_instance.lims.name
+}
+
+resource "google_sql_user" "lims" {
+  name     = "lims"
+  instance = google_sql_database_instance.lims.name
+  password = random_password.db.result
+}
+
+# ---------------------------------------------------------------- Cloud Run
+
+locals {
+  lims_url = try(local.env.lims.url, google_cloud_run_v2_service.lims.uri)
+  lims_secret_env = {
+    LIMS_DATABASE_URL    = "lims_database_url"
+    LIMS_SECRET_KEY      = "lims_secret_key"
+    LIMS_API_WRITE_TOKEN = "lims_api_token"
+  }
+}
+
+resource "google_cloud_run_v2_service" "lims" {
+  name                = "${local.prefix}-lims"
+  location            = local.region
+  ingress             = "INGRESS_TRAFFIC_ALL"
+  deletion_protection = local.is_prod
+  # People reach the LIMS from browsers and it has its own sign-in (open decision 4), so Cloud Run's
+  # invoker check is off for this service only. The worker keeps it on. Turning the check off needs
+  # an IAM permission, so in shared_editor mode the LIMS is reached through `gcloud run services proxy`.
+  invoker_iam_disabled = local.least
+
+  template {
+    service_account = local.identity["lims"]
+    scaling {
+      min_instance_count = 0
+      max_instance_count = 3
+    }
+    volumes {
+      name = "cloudsql"
+      cloud_sql_instance {
+        instances = [google_sql_database_instance.lims.connection_name]
+      }
+    }
+    containers {
+      image = var.images.lims
+      volume_mounts {
+        name       = "cloudsql"
+        mount_path = "/cloudsql"
+      }
+      env {
+        name  = "LIMS_ATTACHMENT_BUCKET"
+        value = google_storage_bucket.b["attachments"].name
+      }
+      dynamic "env" {
+        for_each = local.least ? local.lims_secret_env : {}
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.s[env.value].secret_id
+              version = "latest"
+            }
+          }
+        }
+      }
+      dynamic "env" {
+        for_each = local.least ? {} : local.lims_secret_env
+        content {
+          name  = env.key
+          value = local.generated[env.value]
+        }
+      }
+    }
+  }
+  depends_on = [google_secret_manager_secret_iam_member.access, google_secret_manager_secret_version.generated]
+}
+
+resource "google_cloud_run_v2_service" "worker" {
+  name                = "${local.prefix}-worker"
+  location            = local.region
+  ingress             = "INGRESS_TRAFFIC_ALL"
+  deletion_protection = local.is_prod
+
+  template {
+    service_account = local.identity["worker"]
+    timeout         = "900s"
+    scaling {
+      min_instance_count = 0
+      max_instance_count = 3
+    }
+    dynamic "volumes" {
+      for_each = local.least ? [1] : []
+      content {
+        name = "environment"
+        secret {
+          secret = google_secret_manager_secret.s["environment"].secret_id
+          items {
+            version = "latest"
+            path    = "environment.yaml"
+          }
+        }
+      }
+    }
+    containers {
+      image = var.images.worker
+      dynamic "volume_mounts" {
+        for_each = local.least ? [1] : []
+        content {
+          name       = "environment"
+          mount_path = "/config"
+        }
+      }
+      # The environment file holds no secret; in shared_editor mode it is passed inline.
+      env {
+        name  = local.least ? "IGI_ENVIRONMENT_FILE" : "IGI_ENVIRONMENT_YAML"
+        value = local.least ? "/config/environment.yaml" : local.generated.environment
+      }
+      env {
+        name  = "IGI_BATCH_EVENTS_TOPIC"
+        value = google_pubsub_topic.t["batch-events"].id
+      }
+      env {
+        name  = "IGI_RUNNER_SERVICE_ACCOUNT"
+        value = local.identity["runner"]
+      }
+      env {
+        name  = "IGI_POLL_INCOMING"
+        value = local.least ? "0" : "1"
+      }
+      dynamic "env" {
+        for_each = local.least ? [1] : []
+        content {
+          name = "IGI_LIMS_API_TOKEN"
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.s["lims_api_token"].secret_id
+              version = "latest"
+            }
+          }
+        }
+      }
+      dynamic "env" {
+        for_each = local.least ? [] : [1]
+        content {
+          name  = "IGI_LIMS_API_TOKEN"
+          value = local.generated.lims_api_token
+        }
+      }
+      env {
+        name  = "IGI_LIMS_URL"
+        value = local.lims_url
+      }
+      dynamic "env" {
+        for_each = local.slack_on && local.least ? ["slack"] : []
+        content {
+          name = "IGI_SLACK_BOT_TOKEN"
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.s["slack_bot_token"].secret_id
+              version = "latest"
+            }
+          }
+        }
+      }
+    }
+  }
+  depends_on = [google_secret_manager_secret_iam_member.access, google_secret_manager_secret_version.generated]
+}
+
+# Only the invoker account (Pub/Sub push and the scheduler) may call the worker.
+resource "google_cloud_run_v2_service_iam_member" "worker_invoker" {
+  count    = local.least ? 1 : 0
+  name     = google_cloud_run_v2_service.worker.name
+  location = local.region
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:${local.identity["invoker"]}"
+}

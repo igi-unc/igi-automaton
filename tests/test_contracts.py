@@ -167,6 +167,24 @@ def test_environment_example_validates_and_overrides_known_workflows():
     assert set(env["overrides"]["timeouts"]) <= set(timeouts_schema)
 
 
+@pytest.mark.parametrize("change", [
+    {"kind": "production"},                                            # no data_retention_days
+    {"kind": "production", "data_retention_days": 3650, "iam_mode": "shared_editor"},
+    {"iam_mode": "shared_editor", "slack": {"enabled": True, "channel_id": "C0EXAMPLE", "bot_token_secret": "slack-bot-token"}},
+])
+def test_production_environment_rules(change):
+    env = C.load_yaml(C.REPO_ROOT / "config" / "environment.example.yaml")
+    env.update(change)
+    with pytest.raises(jsonschema.ValidationError):
+        C.validate("config:environment", env)
+
+
+def test_production_environment_with_retention_and_least_privilege_is_valid():
+    env = C.load_yaml(C.REPO_ROOT / "config" / "environment.example.yaml")
+    env.update({"kind": "production", "data_retention_days": 3650, "iam_mode": "least_privilege"})
+    C.validate("config:environment", env)
+
+
 def test_environment_requires_slack_details_when_enabled():
     env = C.load_yaml(C.REPO_ROOT / "config" / "environment.example.yaml")
     env["slack"] = {"enabled": True}

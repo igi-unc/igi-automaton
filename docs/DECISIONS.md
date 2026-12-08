@@ -32,3 +32,12 @@ Each is built so that changing it is a contract change, not a redesign.
 | 8 | A new workflow version applies to later runs only. |
 | 9 | Standard storage class, private channel. |
 | 10 | OpenVax2 and Exacto runners wait for phase 3. |
+
+## Infrastructure (WP1)
+
+- Terraform with the Google provider 8.x; state per environment in a private, versioned bucket made
+  by `make bootstrap`, never in the repository.
+- `iam_mode: shared_editor` exists so a sandbox can be built where the deployer cannot grant access
+  (2026-12-08). Production requires `least_privilege`; the schema enforces it.
+- Project services are never disabled on destroy (they may be shared).
+- The data bucket's retention policy is set in production but never locked by Terraform.

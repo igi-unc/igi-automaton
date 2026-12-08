@@ -1,5 +1,6 @@
 """The public-repository guard (build spec, Rules for agents > Public repositories)."""
 from __future__ import annotations
+import subprocess
 
 from pathlib import Path
 
@@ -86,7 +87,9 @@ def test_redact_hides_matches(tmp_path, capsys):
 
 def test_this_repository_is_clean(monkeypatch):
     monkeypatch.delenv("IGI_SENSITIVE_DENYLIST", raising=False)
-    files = [str(p) for p in ROOT.rglob("*")
-             if p.is_file() and not ({".git", ".venv", "__pycache__", ".pytest_cache"} & set(p.parts))
-             and "egg-info" not in str(p)]
+    # Everything git would commit: tracked files plus untracked ones that are not ignored
+    # (ignored files, such as local Terraform state pointers, are never pushed).
+    listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                            capture_output=True, text=True, check=True).stdout.split("\0")
+    files = [str(ROOT / f) for f in listed if f and (ROOT / f).is_file()]
     assert cs.main(["--redact", *files]) == 0

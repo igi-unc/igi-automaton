@@ -5,10 +5,14 @@
 schema_version: 1
 name: sandbox
 kind: sandbox                      # make destroy refuses anything but sandbox
+resource_prefix: igi               # every resource name starts with this
+iam_mode: least_privilege          # shared_editor: sandbox only, synthetic data only (see the schema)
 
 gcp:
   project_id: example-project
   region: us-east1
+
+state_bucket: example-igi-tfstate  # Terraform state; created by make bootstrap
 
 buckets:                           # bucket names are global: add a suffix if a name is taken
   incoming: example-igi-incoming
@@ -16,10 +20,14 @@ buckets:                           # bucket names are global: add a suffix if a 
   workflows: example-igi-workflows
   results: example-igi-results
   refs: example-igi-refs
+  attachments: example-igi-lims-attachments
+
+# data_retention_days: 3650        # required in production; omit in a sandbox so make destroy works
 
 lims:
-  url: https://lims.example.org
+  # url: https://lims.example.org   # omit to use the Cloud Run URL
   api_token_secret: lims-api-write-token
+  db_tier: db-f1-micro
 
 slack:
   enabled: false                   # true once a person has installed the Slack app

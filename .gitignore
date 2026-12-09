@@ -17,3 +17,9 @@ config/environments/
 !*.example.tfvars
 *-key.json
 credentials*.json
+
+# Terraform working data and plans (plans can contain secret values)
+.terraform/
+.terraform-env/
+*.tfplan
+plan.out

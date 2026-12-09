@@ -5,80 +5,293 @@
   "description": "One file per environment (sandbox, production, ...). The real files live OUTSIDE this repository (Secret Manager or a private location the human lead names); the repository holds only config/environment.example.yaml. Holds names and pointers, never a secret value: secrets are referenced by Secret Manager secret id.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "name", "kind", "gcp", "buckets", "lims", "slack", "artifact_registry", "vendors"],
+  "required": [
+    "schema_version",
+    "name",
+    "kind",
+    "gcp",
+    "state_bucket",
+    "buckets",
+    "lims",
+    "slack",
+    "artifact_registry",
+    "vendors"
+  ],
   "properties": {
-    "schema_version": {"const": 1},
-    "name": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,20}$"},
-    "kind": {"description": "`make destroy` refuses anything but sandbox.", "enum": ["sandbox", "production"]},
+    "schema_version": {
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,20}$"
+    },
+    "kind": {
+      "description": "`make destroy` refuses anything but sandbox.",
+      "enum": [
+        "sandbox",
+        "production"
+      ]
+    },
+    "resource_prefix": {
+      "description": "Prefix of every resource IGI creates, so it is identifiable (and removable) in a shared project. Default igi.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,11}$"
+    },
+    "iam_mode": {
+      "description": "least_privilege (default; required in production): one service account per component with only the access it needs, vendor folders, audit logs, push events. shared_editor (sandbox only, synthetic data only): every component runs as the project's default Compute account and no permission is granted; uploads are found by polling on the tick, the LIMS is reached through `gcloud run services proxy`, and there are no vendor credentials or data-access audit logs. Used where the deployer may create resources but not grant access.",
+      "enum": [
+        "least_privilege",
+        "shared_editor"
+      ]
+    },
     "gcp": {
-      "type": "object", "additionalProperties": false, "required": ["project_id", "region"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project_id",
+        "region"
+      ],
       "properties": {
-        "project_id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{4,28}[a-z0-9]$"},
-        "region": {"type": "string", "pattern": "^[a-z]+-[a-z]+[0-9]$"}
+        "project_id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{4,28}[a-z0-9]$"
+        },
+        "region": {
+          "type": "string",
+          "pattern": "^[a-z]+-[a-z]+[0-9]$"
+        }
       }
     },
+    "state_bucket": {
+      "description": "Bucket holding Terraform state. Created by `make bootstrap`; never in the repository.",
+      "$ref": "#/$defs/bucket"
+    },
     "buckets": {
-      "type": "object", "additionalProperties": false,
-      "required": ["incoming", "data", "workflows", "results", "refs"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "incoming",
+        "data",
+        "workflows",
+        "results",
+        "refs",
+        "attachments"
+      ],
       "properties": {
-        "incoming": {"$ref": "#/$defs/bucket"},
-        "data": {"$ref": "#/$defs/bucket"},
-        "workflows": {"$ref": "#/$defs/bucket"},
-        "results": {"$ref": "#/$defs/bucket"},
-        "refs": {"$ref": "#/$defs/bucket"}
+        "incoming": {
+          "$ref": "#/$defs/bucket"
+        },
+        "data": {
+          "$ref": "#/$defs/bucket"
+        },
+        "workflows": {
+          "$ref": "#/$defs/bucket"
+        },
+        "results": {
+          "$ref": "#/$defs/bucket"
+        },
+        "refs": {
+          "$ref": "#/$defs/bucket"
+        },
+        "attachments": {
+          "description": "LIMS attachments (WP2).",
+          "$ref": "#/$defs/bucket"
+        }
       }
     },
     "lims": {
-      "type": "object", "additionalProperties": false, "required": ["url", "api_token_secret"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "api_token_secret"
+      ],
       "properties": {
-        "url": {"type": "string", "pattern": "^https://"},
-        "api_token_secret": {"$ref": "#/$defs/secret_id"}
+        "url": {
+          "type": "string",
+          "pattern": "^https://",
+          "description": "Public URL of the LIMS. Omit to use the Cloud Run service URL."
+        },
+        "api_token_secret": {
+          "$ref": "#/$defs/secret_id"
+        },
+        "db_tier": {
+          "description": "Cloud SQL machine tier. Default db-f1-micro.",
+          "type": "string",
+          "pattern": "^db-[a-z0-9-]+$"
+        }
       }
     },
     "slack": {
-      "type": "object", "additionalProperties": false, "required": ["enabled"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled"
+      ],
       "properties": {
-        "enabled": {"type": "boolean"},
-        "channel_id": {"type": "string", "pattern": "^[CG][A-Z0-9]{6,}$"},
-        "bot_token_secret": {"$ref": "#/$defs/secret_id"}
+        "enabled": {
+          "type": "boolean"
+        },
+        "channel_id": {
+          "type": "string",
+          "pattern": "^[CG][A-Z0-9]{6,}$"
+        },
+        "bot_token_secret": {
+          "$ref": "#/$defs/secret_id"
+        }
       },
-      "if": {"properties": {"enabled": {"const": true}}},
-      "then": {"required": ["channel_id", "bot_token_secret"]}
+      "if": {
+        "properties": {
+          "enabled": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "channel_id",
+          "bot_token_secret"
+        ]
+      }
     },
     "artifact_registry": {
-      "type": "object", "additionalProperties": false, "required": ["repository"],
-      "properties": {"repository": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$"}}
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository"
+      ],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,62}$"
+        }
+      }
     },
     "vendors": {
       "description": "One entry per vendor credential. Codes are invented (VND-A); the incoming folder defaults to the lowercased code.",
       "type": "array",
       "items": {
-        "type": "object", "additionalProperties": false, "required": ["code"],
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code"
+        ],
         "properties": {
-          "code": {"$ref": "urn:igi-automaton:contracts:common#/$defs/vendor_code"},
-          "folder": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,30}$"},
-          "active": {"type": "boolean"}
+          "code": {
+            "$ref": "urn:igi-automaton:contracts:common#/$defs/vendor_code"
+          },
+          "folder": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{1,30}$"
+          },
+          "active": {
+            "type": "boolean"
+          }
         }
       }
     },
     "overrides": {
       "description": "Per-environment changes to config/workflows.yaml, e.g. short timeouts for e2e tests.",
-      "type": "object", "additionalProperties": false,
+      "type": "object",
+      "additionalProperties": false,
       "properties": {
-        "limits": {"type": "object"},
-        "timeouts": {"type": "object"},
+        "limits": {
+          "type": "object"
+        },
+        "timeouts": {
+          "type": "object"
+        },
         "workflows": {
           "type": "object",
           "additionalProperties": {
-            "type": "object", "additionalProperties": false,
-            "properties": {"quiet_minutes": {"type": "integer", "minimum": 0}, "auto": {"type": "boolean"}, "runner": {"$ref": "urn:igi-automaton:contracts:common#/$defs/runner_name"}}
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "quiet_minutes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "auto": {
+                "type": "boolean"
+              },
+              "runner": {
+                "$ref": "urn:igi-automaton:contracts:common#/$defs/runner_name"
+              }
+            }
+          }
+        }
+      }
+    },
+    "data_retention_days": {
+      "description": "Retention policy on the data bucket: objects cannot be deleted or replaced for this many days. Required in production. Terraform never locks the policy; locking is irreversible and is a person's decision.",
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "$defs": {
+    "bucket": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_.-]{1,61}[a-z0-9]$"
+    },
+    "secret_id": {
+      "description": "Secret Manager secret id (not its value).",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,255}$"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "production"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "data_retention_days"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "production"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "iam_mode": {
+            "const": "least_privilege"
+          }
+        }
+      }
+    },
+    {
+      "description": "The Slack bot token lives in Secret Manager, which the shared Compute account cannot read.",
+      "if": {
+        "properties": {
+          "iam_mode": {
+            "const": "shared_editor"
+          }
+        },
+        "required": [
+          "iam_mode"
+        ]
+      },
+      "then": {
+        "properties": {
+          "slack": {
+            "properties": {
+              "enabled": {
+                "const": false
+              }
+            }
           }
         }
       }
     }
-  },
-  "$defs": {
-    "bucket": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{1,61}[a-z0-9]$"},
-    "secret_id": {"description": "Secret Manager secret id (not its value).", "type": "string", "pattern": "^[A-Za-z0-9_-]{1,255}$"}
-  }
+  ]
 }

@@ -54,9 +54,13 @@
 - The worker's generated token is the LIMS's write token (`LIMS_API_WRITE_TOKEN`). The automation API
   accepts it alone, reads included, and refuses browser sessions, so nobody can make a worker move
   without the reason a session-only action records.
-- Output IDs (W3): a confirmed library keeps the output ID its file names carry; otherwise the LIMS
-  issues the next `SQnnnnn` at confirmation. Output IDs are never reused, withdrawn libraries included.
-- `canonical_name` (W1) is `<sample ID>_<tag>_<output ID>` followed by the run's part of the original
+- Output IDs (W3): issued when a submission is recorded (`POST /submissions`, session only), or at
+  confirmation for data that arrived with no submission. Never reused, withdrawn libraries included.
+- Libraries (W5): a submission names the tube handed over. A LIB tube is the library (made in-house);
+  any other tube gets a LIB record derived from it, held by the facility, status Shipped. A library
+  made from an extract used up at the facility is recorded anyway (the depleted-parent rule is
+  waived for it, with the reason in the audit log). QC results are posted on the LIB record.
+- `canonical_name` (W1) is `<LIB sample ID>_<tag>_<output ID>` followed by the run's part of the original
   name (what follows the output ID), or by `_` and the whole original name when it carries none. It is
   the one field in the API that contains a sample ID, by definition; it is returned by
   `GET /api/deliveries/{id}` for runners to stage files under and must never reach Slack or logs.

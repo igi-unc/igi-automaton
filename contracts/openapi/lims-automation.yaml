@@ -41,7 +41,8 @@ x-existing-endpoints:
     - POST /api/samples/{key}/qc
     - GET /api/samples/{key}/qc
   qc_mapping: |
-    QC is per library. The worker posts one result per library to POST /api/samples/{lims_number}/qc
+    QC is per library. The worker posts one result per library to POST /api/samples/{lims_number}/qc,
+    where lims_number is the library's own (its LIB record, decision W5),
     with workflow_run_id = the run id, workflow_id = the workflow name, and each result's `library`
     set to "L" + the library id (e.g. L412). The same-person verdict is the check named by
     gate.identity_check in config/workflows.yaml, with status pass / fail / not_assessed standing
@@ -201,9 +202,12 @@ paths:
       operationId: putProposals
       summary: Write proposed libraries for the delivery.
       description: |
-        Replaces every `proposed` library of the delivery. Rejected with 409 once a user has
-        confirmed the delivery. A proposal may leave lims_number or library_type null when the
-        worker is unsure; the user fills them in.
+        Replaces every `proposed` library of the delivery: a submitted library it named goes back
+        to `submitted`, a new one is deleted. Rejected with 409 once a user has confirmed the
+        delivery. A proposal names a submitted library by `library_id` (found by the output ID in a
+        file name, or as the only submitted library of that tube and type; its tube and type may be
+        repeated, not changed), or proposes a new library, leaving lims_number or library_type null
+        when the worker is unsure; the user fills them in.
       requestBody:
         required: true
         content:
@@ -668,7 +672,7 @@ components:
     # ---- states: must match the build spec, Data model and states (tested) ----
     DeliveryState: {enum: [receiving, incomplete, awaiting_association, associated]}
     DeliveryFileState: {enum: [landed, verified, mismatch, unlisted, promoted]}
-    LibraryState: {enum: [proposed, confirmed, qc_running, eligible, blocked, withdrawn]}
+    LibraryState: {enum: [submitted, proposed, confirmed, qc_running, eligible, blocked, withdrawn]}
     RunState: {enum: [queued, running, succeeded, failed, cancelled]}
     TaskState: {enum: [open, closed]}
     TaskKind:
@@ -800,6 +804,9 @@ components:
           type: array
           minItems: 1
           items: {type: string, minLength: 1, maxLength: 1024}
+        library_id:
+          description: A submitted library these files belong to. Omit to propose a new library.
+          $ref: '#/components/schemas/LibraryId'
         lims_number: {oneOf: [{$ref: '#/components/schemas/LimsNumber'}, {type: 'null'}]}
         library_type: {oneOf: [{$ref: '#/components/schemas/LibraryType'}, {type: 'null'}]}
         output_id: {oneOf: [{$ref: '#/components/schemas/OutputId'}, {type: 'null'}]}
@@ -827,14 +834,29 @@ components:
 
     Library:
       type: object
-      required: [library_id, delivery_id, participant, lims_number, library_type, output_id, tag, state,
-                 state_changed_at, confirmed_by, confirmed_at, qc, identity, bypasses, file_count,
-                 association_disagreement]
+      description: |
+        Every library is a LIB record in the LIMS (decision W5): a tube made in-house, or a record of
+        one the facility made, derived from the tube handed over. Submitted libraries exist before
+        their data (decision W3).
+      required: [library_id, delivery_id, participant, lims_number, submitted_tube, made_by, facility, submission,
+                 submitted_at, library_type, output_id, tag, state, state_changed_at, confirmed_by, confirmed_at,
+                 qc, identity, bypasses, file_count, association_disagreement]
       properties:
         library_id: {$ref: '#/components/schemas/LibraryId'}
-        delivery_id: {$ref: '#/components/schemas/DeliveryId'}
+        delivery_id:
+          description: The delivery its data came in; null while submitted.
+          oneOf: [{$ref: '#/components/schemas/DeliveryId'}, {type: 'null'}]
         participant: {oneOf: [{$ref: '#/components/schemas/ParticipantId'}, {type: 'null'}]}
-        lims_number: {oneOf: [{$ref: '#/components/schemas/LimsNumber'}, {type: 'null'}]}
+        lims_number:
+          description: The library's own LIMS number (its LIB record); for a new proposal, the tube the worker found.
+          oneOf: [{$ref: '#/components/schemas/LimsNumber'}, {type: 'null'}]
+        submitted_tube:
+          description: The tube handed to the facility, the LIB tube itself when made in-house. Vendors usually name folders by it.
+          oneOf: [{$ref: '#/components/schemas/LimsNumber'}, {type: 'null'}]
+        made_by: {enum: [igi, facility, null]}
+        facility: {type: [string, 'null']}
+        submission: {type: [string, 'null']}
+        submitted_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
         library_type: {oneOf: [{$ref: '#/components/schemas/LibraryType'}, {type: 'null'}]}
         output_id: {oneOf: [{$ref: '#/components/schemas/OutputId'}, {type: 'null'}]}
         tag: {oneOf: [{$ref: '#/components/schemas/AssayTag'}, {type: 'null'}]}

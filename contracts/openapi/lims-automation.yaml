@@ -7,8 +7,9 @@ info:
     The worker reaches the LIMS only through this API. The two repositories share contracts, not
     code or database access.
 
-    * Authentication: the existing write token in the `X-Api-Token` header. It is accepted on every
-      operation below.
+    * Authentication: the existing write token in the `X-Api-Token` header, on every operation below,
+      reads included. A browser session is refused even for an admin: a person acts through the
+      session-only actions, which record who and why.
     * Tubes are named by six-digit LIMS number. No request or response here carries a sample ID.
     * Every state change is written to the LIMS audit log with the worker or a user as actor.
     * Every write is idempotent: Pub/Sub may deliver an event more than once and the worker
@@ -301,6 +302,12 @@ paths:
         confirmed (the QC run failed and the library waits for the next one); eligible -> blocked
         (a later same-person FAIL). Everything else, including withdrawing and any bypass, is
         session-only and rejected with 409.
+
+        The LIMS refuses `eligible` (409) unless the newest recorded QC status is in
+        gate.qc_pass_statuses and the same-person verdict is PASS or NA, each or a bypass of it.
+        On `blocked` the LIMS flags the runs that used the library, QC runs excepted, and opens a
+        `library_blocked` task when there are any; withdrawing does the same with `library_withdrawn`.
+        The worker does not open those two tasks itself.
       requestBody:
         required: true
         content:
@@ -325,6 +332,10 @@ paths:
         The worker creates runs with trigger `auto` and attempt 1 only. Manual launches and retries
         are created by people in the LIMS (session-only) in state queued; the worker launches any
         queued run on the next tick. Input libraries are fixed at creation and never change.
+
+        The LIMS recomputes the idempotency key and rejects a mismatch (400). Inputs must belong to
+        the participant and be `eligible`, or `confirmed` / `qc_running` for a workflow whose
+        trigger is on_confirmation (QC).
       requestBody:
         required: true
         content:
@@ -414,8 +425,9 @@ paths:
       operationId: updateRun
       summary: Update a run's state and launch details.
       description: |
-        queued -> running -> succeeded | failed; queued or running -> cancelled only after a person
-        requested it (cancel_requested). workflows_uri and results_uri may be set while queued only.
+        queued -> running -> succeeded | failed; queued -> failed for a launch that never started
+        (give a detail_code); queued or running -> cancelled only after a person requested it
+        (cancel_requested). workflows_uri and results_uri may be set while queued only.
         Final states are never changed. Inputs cannot be changed.
       requestBody:
         required: true

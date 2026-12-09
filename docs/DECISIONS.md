@@ -45,3 +45,26 @@ Each is built so that changing it is a contract change, not a redesign.
   If so: an external HTTPS load balancer in front of the LIMS with a Cloud Armor allow-list of UNC's
   ranges (from UNC ITS), and/or Identity-Aware Proxy with institutional accounts. Neither needs the
   VPC, which holds only the database. Not available in `shared_editor` mode.
+
+## LIMS automation API (WP2 part 2, igi-lims)
+
+- The LIMS carries copies of `contracts/library_types.yaml`, `contracts/notifications/templates.yaml`
+  and `config/workflows.yaml` in `lims/contracts/`; `flask init-db` (run by every deploy) loads the
+  `library_type` code list from them. A contract change therefore ships with a LIMS release. igi-lims
+  `tests/test_automation_api.py::test_contracts_are_igi_automatons` fails when the copies drift (set
+  `IGI_AUTOMATON_DIR` to a checkout).
+- The worker's generated token is the LIMS's write token (`LIMS_API_WRITE_TOKEN`). The automation API
+  accepts it alone, reads included, and refuses browser sessions, so nobody can make a worker move
+  without the reason a session-only action records.
+- Output IDs (W3): a confirmed library keeps the output ID its file names carry; otherwise the LIMS
+  issues the next `SQnnnnn` at confirmation. Output IDs are never reused, withdrawn libraries included.
+- `canonical_name` (W1) is `<sample ID>_<tag>_<output ID>` followed by the run's part of the original
+  name (what follows the output ID), or by `_` and the whole original name when it carries none. It is
+  the one field in the API that contains a sample ID, by definition; it is returned by
+  `GET /api/deliveries/{id}` for runners to stage files under and must never reach Slack or logs.
+- Assignee roles: `admins` are active admin accounts, `confirmers` active user and admin accounts,
+  `subscribers_*` accounts in `notification_subscription` (pages for it arrive in WP3). Mentions use
+  `account.slack_user_id`; accounts without one are skipped.
+- Dedupe keys are lowercase: participant IDs go in as `p105`.
+- A library blocked by QC does not flag the QC runs that judged it; a withdrawn library flags every run
+  that used it.

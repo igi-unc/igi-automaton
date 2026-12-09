@@ -7,15 +7,15 @@
 # role: T or N, as v2.3 defines it: the role in the analysis, set per output and never worked out
 #   from the tube's specimen code (in the AML cohort blood and marrow are tumor specimens).
 #   The library type a user confirms is that per-output setting.
-# accepted_materials: v2.3 material codes of the tube handed to the facility that are expected for
-#   this type. A confirmed tube whose material is not listed is an association-check disagreement:
-#   the user states a reason (LIMS override pattern). Proposed defaults; the lab may extend them.
+# source_materials: v2.3 material codes this type sequences. Every library is a LIB record (decision
+#   W5); walking up from it past LIB and CDN steps, the first material reached must be listed here,
+#   or the user states a reason (LIMS override pattern). Proposed defaults; the lab may extend them.
 # lens_minimum_set: which slot of the LENS minimum set the type can fill, or null.
 # raft_prefix: the RAFT Run_Name prefix (ad abnormal DNA, nd normal DNA, ar abnormal RNA).
 #
 # Gap noted for the lead: v2.3 lists T-SCVDJ-ONT, which has no LENS v2.0.0-dev input type.
 
-schema_version: 1
+schema_version: 2
 library_types:
   - code: ad-wes-tumor
     description: Tumor DNA, whole exome, Illumina short-read
@@ -27,7 +27,7 @@ library_types:
     analyte: DNA
     single_cell: false
     lens_minimum_set: tumor_dna
-    accepted_materials: [DNA, LIB]
+    source_materials: [DNA]
 
   - code: nd-wes-normal
     description: Normal (germline) DNA, whole exome, Illumina short-read
@@ -39,7 +39,7 @@ library_types:
     analyte: DNA
     single_cell: false
     lens_minimum_set: normal_dna
-    accepted_materials: [DNA, LIB]
+    source_materials: [DNA]
 
   - code: ad-wgs-tumor
     description: Tumor DNA, whole genome, Illumina short-read
@@ -51,7 +51,7 @@ library_types:
     analyte: DNA
     single_cell: false
     lens_minimum_set: tumor_dna
-    accepted_materials: [DNA, LIB]
+    source_materials: [DNA]
 
   - code: nd-wgs-normal
     description: Normal (germline) DNA, whole genome, Illumina short-read
@@ -63,7 +63,7 @@ library_types:
     analyte: DNA
     single_cell: false
     lens_minimum_set: normal_dna
-    accepted_materials: [DNA, LIB]
+    source_materials: [DNA]
 
   - code: ar-rna-tumor
     description: Tumor bulk RNA-seq, Illumina short-read
@@ -75,7 +75,7 @@ library_types:
     analyte: RNA
     single_cell: false
     lens_minimum_set: tumor_rna
-    accepted_materials: [RNA, LIB]
+    source_materials: [RNA]
 
   - code: ar-gex-tumor
     description: Tumor sample, single-cell RNA (10x gene expression), Illumina short-read
@@ -87,7 +87,7 @@ library_types:
     analyte: RNA
     single_cell: true
     lens_minimum_set: null
-    accepted_materials: [SCS, CPU, CDN, LIB]
+    source_materials: [SCS, CPU]
 
   - code: ar-tcr-tumor
     description: Tumor sample, single-cell V(D)J (10x TCR), Illumina short-read
@@ -99,7 +99,7 @@ library_types:
     analyte: RNA
     single_cell: true
     lens_minimum_set: null
-    accepted_materials: [SCS, CPU, CDN, LIB]
+    source_materials: [SCS, CPU]
 
   - code: ad-ont-wgs-tumor
     description: Tumor DNA, whole genome, ONT long-read
@@ -111,7 +111,7 @@ library_types:
     analyte: DNA
     single_cell: false
     lens_minimum_set: null
-    accepted_materials: [HMD, DNA, LIB]
+    source_materials: [HMD, DNA]
 
   - code: nd-ont-wgs-normal
     description: Normal (germline) DNA, whole genome, ONT long-read
@@ -123,7 +123,7 @@ library_types:
     analyte: DNA
     single_cell: false
     lens_minimum_set: null
-    accepted_materials: [HMD, DNA, LIB]
+    source_materials: [HMD, DNA]
 
   - code: ar-ont-bulk-rna
     description: Tumor bulk RNA, ONT long-read
@@ -135,7 +135,7 @@ library_types:
     analyte: RNA
     single_cell: false
     lens_minimum_set: null
-    accepted_materials: [HMR, RNA, CDN, LIB]
+    source_materials: [RNA, HMR]
 
   - code: ar-ont-sc-rna
     description: Tumor sample, single-cell RNA (10x library), ONT long-read
@@ -147,7 +147,7 @@ library_types:
     analyte: RNA
     single_cell: true
     lens_minimum_set: null
-    accepted_materials: [SCS, CPU, CDN, LIB]
+    source_materials: [SCS, CPU]
 
   - code: ad-hifi-wgs-tumor
     description: Tumor DNA, whole genome, PacBio HiFi long-read
@@ -159,7 +159,7 @@ library_types:
     analyte: DNA
     single_cell: false
     lens_minimum_set: null
-    accepted_materials: [HMD, DNA, LIB]
+    source_materials: [HMD, DNA]
 
   - code: nd-hifi-wgs-normal
     description: Normal (germline) DNA, whole genome, PacBio HiFi long-read
@@ -171,7 +171,7 @@ library_types:
     analyte: DNA
     single_cell: false
     lens_minimum_set: null
-    accepted_materials: [HMD, DNA, LIB]
+    source_materials: [HMD, DNA]
 
   - code: ar-kinnex-bulk
     description: Tumor bulk RNA, PacBio Kinnex full-length
@@ -183,7 +183,7 @@ library_types:
     analyte: RNA
     single_cell: false
     lens_minimum_set: null
-    accepted_materials: [HMR, RNA, CDN, LIB]
+    source_materials: [RNA, HMR]
 
   - code: ar-kinnex-sc
     description: Tumor sample, single-cell RNA, PacBio Kinnex
@@ -195,4 +195,4 @@ library_types:
     analyte: RNA
     single_cell: true
     lens_minimum_set: null
-    accepted_materials: [SCS, CPU, CDN, LIB]
+    source_materials: [SCS, CPU]

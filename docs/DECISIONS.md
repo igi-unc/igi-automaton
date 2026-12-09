@@ -14,7 +14,7 @@
 | W2 | Tumor or normal: library type or tube? | The tube's specimen, checked against the library type's role at confirmation. Tumor specimens come from the LIMS configuration, per cohort where needed (AML blood and marrow are tumor). A disagreement needs a reason. |
 | W3 | Output IDs | Issued by the LIMS when a user records a sequencing submission: one library per requested type, created before data arrives, its output ID on the facility's sample sheet. Data with no submitted library gets an output ID at confirmation. Build spec updated. |
 | W4 | Library types to v2.3 tags | One-to-one, as in `contracts/library_types.yaml`. |
-| W5 | Accepted tube materials | Checked when a submission is recorded: a library made in-house must be a LIB tube; one the facility makes must be a tube whose material is in the type's `accepted_materials`. |
+| W5 | Accepted tube materials | Every library is a LIB record in the LIMS, made in-house (a labelled tube) or by the facility (a record derived from the tube handed over, held by the facility). The check walks up from the LIB past LIB and CDN steps: the first material reached must be in the type's `source_materials`. LIB and CDN join the LIMS material list. |
 
 ## Open decisions of the build spec (defaults in `config/workflows.yaml`)
 

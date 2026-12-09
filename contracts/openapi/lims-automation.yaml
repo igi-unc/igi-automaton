@@ -849,7 +849,7 @@ components:
           items: {$ref: '#/components/schemas/Bypass'}
         file_count: {type: integer, minimum: 0}
         association_disagreement:
-          description: The tube's material is not among the library type's accepted_materials; confirmed with a reason.
+          description: "What the library was made from is not among the type's source_materials, or the tube's specimen disagrees with the type's tumor/normal role; confirmed with a reason."
           type: boolean
         flagged_runs:
           type: array

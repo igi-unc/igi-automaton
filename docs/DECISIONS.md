@@ -6,17 +6,15 @@
 | --- | --- |
 | 2026-12-08 | Build against IGI Sample Nomenclature **v2.3**: fixed 39-character sample ID, timepoint DPNNNN/DMNNNN, assay tag ROLE-ASSAY-PLATFORM, output ID SQNNNNN/MSNNNNN. igi-lims moves from v2.1 to v2.3 as part of WP2. |
 
-## Made in WP0, waiting for the human lead
+## W1-W5, settled by the human lead on 2026-12-09
 
-Each is built so that changing it is a contract change, not a redesign.
-
-| # | Where v2.3 and the build spec meet | What WP0 assumes |
+| # | Question | Decision |
 | --- | --- | --- |
-| W1 | v2.3 Section 6 says files are renamed on ingest; the build spec says objects in the data bucket are never renamed or re-copied, and files are promoted before anyone confirms what they are. | The data bucket keeps original paths. The LIMS stores the v2.3 name as `canonical_name` on each file once the library is confirmed; runners may stage files under it. |
-| W2 | v2.3 sets tumor or normal per output, never from the specimen code (AML blood is tumor). The build spec's association check compares the tube's specimen. | Role comes from the library type the user confirms. The association check compares the tube's material with the type's `accepted_materials` only. |
-| W3 | v2.3 adds LIMS-issued output IDs; the build spec has none. | `output_id` is an optional field on each library. A file name carrying one gives an exact proposal (`evidence: output_id`). Whether the LIMS issues output IDs before submission is a WP2 question. |
-| W4 | The 15 LENS library types have no v2.3 tags. | One-to-one mapping in `contracts/library_types.yaml`. PacBio uses the proposed platform PCB. v2.3's T-SCVDJ-ONT has no LENS input type. |
-| W5 | Accepted tube materials per library type. | Proposed lists in `contracts/library_types.yaml`; a mismatch needs a stated reason, never blocks. |
+| W1 | Rename files on ingest (v2.3 Section 6)? | No. Cloud Storage has no links, so objects keep their original names and the LIMS records each file's v2.3 name as `canonical_name`. |
+| W2 | Tumor or normal: library type or tube? | The tube's specimen, checked against the library type's role at confirmation. Tumor specimens come from the LIMS configuration, per cohort where needed (AML blood and marrow are tumor). A disagreement needs a reason. |
+| W3 | Output IDs | Issued by the LIMS when a user records a sequencing submission: one library per requested type, created before data arrives, its output ID on the facility's sample sheet. Data with no submitted library gets an output ID at confirmation. Build spec updated. |
+| W4 | Library types to v2.3 tags | One-to-one, as in `contracts/library_types.yaml`. |
+| W5 | Accepted tube materials | Checked when a submission is recorded: a library made in-house must be a LIB tube; one the facility makes must be a tube whose material is in the type's `accepted_materials`. |
 
 ## Open decisions of the build spec (defaults in `config/workflows.yaml`)
 

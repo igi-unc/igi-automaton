@@ -9,6 +9,7 @@ locals {
   labels   = { app = "igi-automaton", env = local.env.name }
   db_tier  = try(local.env.lims.db_tier, "db-f1-micro")
   slack_on = try(local.env.slack.enabled, false)
+  images   = { for k in ["lims", "worker"] : k => try(local.env.images[k], var.placeholder_image) }
 
   # iam_mode (environment schema): least_privilege grants each component only what it needs;
   # shared_editor (sandbox only) runs everything as the default Compute account and grants nothing.

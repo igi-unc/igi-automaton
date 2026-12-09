@@ -3,16 +3,10 @@ variable "environment_file" {
   type        = string
 }
 
-variable "images" {
-  description = "Container images by digest. Until WP2 to WP6 publish real images, a public placeholder keeps the services deployable."
-  type = object({
-    lims   = string
-    worker = string
-  })
-  default = {
-    lims   = "us-docker.pkg.dev/cloudrun/container/hello"
-    worker = "us-docker.pkg.dev/cloudrun/container/hello"
-  }
+variable "placeholder_image" {
+  description = "Runs in place of any image the environment file does not name (its `images`)."
+  type        = string
+  default     = "us-docker.pkg.dev/cloudrun/container/hello"
 }
 
 variable "network" {

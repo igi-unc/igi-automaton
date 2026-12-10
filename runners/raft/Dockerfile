@@ -14,7 +14,10 @@ ARG NF_GOOGLE_VERSION=1.27.3
 ARG APPTAINER_VERSION=1.3.6
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    DEBIAN_FRONTEND=noninteractive
+    DEBIAN_FRONTEND=noninteractive \
+    CLOUDSDK_PYTHON=/usr/local/bin/python3
+# CLOUDSDK_PYTHON: the apt google-cloud-cli's gsutil looks for /usr/bin/python3, which this base image lacks;
+# RAFT copies outputs back with gsutil after Nextflow finishes.
 
 # Java for Nextflow, git for RAFT's module fetches, procps for Nextflow's task monitor, gsutil for RAFT,
 # wget, bzip2 and Apptainer for RAFT's dependency check.
@@ -48,6 +51,6 @@ COPY pyproject.toml ./
 COPY src ./src
 COPY contracts ./contracts
 COPY config ./config
-RUN pip install -e ".[runner]" && raft --version && apptainer --version
+RUN pip install -e ".[runner]" && raft --version && apptainer --version && gsutil version
 
 ENTRYPOINT ["igi-raft-runner"]

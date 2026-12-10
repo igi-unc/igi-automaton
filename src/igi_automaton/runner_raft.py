@@ -112,17 +112,28 @@ class Status:
         self._stop.set()
 
 
-def raft_command(spec: dict, wf: dict, env: dict, manifest: Path, fastqs_uri: str) -> list[str]:
+def setup_command(spec: dict, wf: dict, env: dict, manifest: Path, fastqs_uri: str) -> list[str]:
+    """Step 1: make the local RAFT project (modules, manifest, workflow profile) without starting Nextflow."""
     cmd = ["raft", "run", "-p", project_id(spec), "-w", wf["raft_workflow"], "-v", spec["version"],
-           "-m", str(manifest), "--workflow-profile", wf.get("raft_workflow_profile", "standard"),
-           "--profile", "igi_batch",
+           "-m", str(manifest), "--workflow-profile", wf.get("raft_workflow_profile", "standard")]
+    if wf.get("raft_input"):
+        cmd += ["-i", wf["raft_input"]]
+    return cmd + _bucket_flags(spec, env, fastqs_uri) + ["--setup-only"]
+
+
+def run_command(spec: dict, env: dict, fastqs_uri: str, resume: list[str]) -> list[str]:
+    """Step 2: run the existing project. Only here does RAFT honour --nf-params and --no-resume (a one-step
+    setup-and-run resets both), which resuming a session from another VM needs."""
+    return ["raft", "run", "-p", project_id(spec)] + _bucket_flags(spec, env, fastqs_uri) + resume
+
+
+def _bucket_flags(spec: dict, env: dict, fastqs_uri: str) -> list[str]:
+    cmd = ["--profile", "igi_batch",
            "--project-bucket", spec["workflows_uri"].rstrip("/"),
            "--references-bucket", env["IGI_REFS_URI"].rstrip("/"),
            "--fastqs-bucket", fastqs_uri.rstrip("/"),
            "--resource-label", f"igi-run={spec['run_id']}",
            "--resource-label", f"igi-participant={spec['participant'].lower()}"]
-    if wf.get("raft_input"):
-        cmd += ["-i", wf["raft_input"]]
     if env.get("IGI_MAX_CPUS"):
         cmd += ["--max-cpus", env["IGI_MAX_CPUS"]]
     if env.get("IGI_MAX_MEM_GB"):
@@ -278,23 +289,35 @@ def last_session_status(home: Path) -> str | None:
     return newest[1] if newest else None
 
 
-def save_history(gcs, history_uri: str, home: Path) -> None:
-    """Keep the history files next to the cloud cache, so the next run (on a fresh VM) resumes this one."""
+SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def last_session_id(home: Path) -> str | None:
+    newest = None
     for p in _histories(home):
+        for row in p.read_text(encoding="utf8", errors="replace").splitlines():
+            f = row.split("\t")
+            if len(f) >= 6 and SESSION_ID.match(f[5].strip()) and (newest is None or f[0] >= newest[0]):
+                newest = (f[0], f[5].strip())
+    return newest[1] if newest else None
+
+
+def save_session(gcs, session_uri: str, home: Path) -> None:
+    """Keep the last Nextflow session id next to the cloud cache, so the next run (on a fresh VM) resumes it."""
+    sid = last_session_id(home)
+    if sid:
         try:
-            gcs.write_text(history_uri + p.relative_to(home).as_posix(), p.read_text(encoding="utf8"))
+            gcs.write_text(session_uri, sid + "\n")
         except Exception:
-            log.warning("could not save %s", p, exc_info=True)
+            log.warning("could not save the Nextflow session id", exc_info=True)
 
 
-def restore_history(gcs, history_uri: str, home: Path) -> None:
-    for obj in gcs.list(history_uri):
-        rel = obj.uri[len(history_uri):]
-        if not rel.endswith(".nextflow/history") or ".." in rel.split("/"):
-            continue
-        dst = home / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_text(gcs.read_text(obj.uri) or "", encoding="utf8")
+def resume_args(gcs, session_uri: str) -> list[str]:
+    """RAFT's own -resume needs .nextflow/history in the project folder, which a fresh VM lacks, and restoring it
+    there makes RAFT refuse to set the project up ('existing project'). So name the session instead:
+    -resume <id> with NXF_IGNORE_RESUME_HISTORY=true, which Nextflow allows for a cloud cache."""
+    sid = (gcs.read_text(session_uri) or "").strip()
+    return ["--no-resume", "--nf-params", f"-resume {sid}"] if SESSION_ID.match(sid) else []
 
 
 def run(spec_uri: str, gcs=None, env: dict | None = None, popen=subprocess.Popen, home: Path | None = None) -> int:
@@ -353,26 +376,36 @@ def _run(spec, wf, env, gcs, status, run_dir, popen, home) -> int:
     # and RAFT's gsutil copies fail on it.
     if penv.get("CLOUDSDK_PYTHON") and not Path(penv["CLOUDSDK_PYTHON"]).exists():
         penv["CLOUDSDK_PYTHON"] = shutil.which("python3", path=penv.get("PATH")) or sys.executable
-    history_uri = join(spec["workflows_uri"], "nextflow-history") + "/"
-    restore_history(gcs, history_uri, home)
+    session_uri = join(spec["workflows_uri"], "nextflow-session")
+    resume = resume_args(gcs, session_uri)
+    if resume:
+        penv["NXF_IGNORE_RESUME_HISTORY"] = "true"
     if not (home / ".raft.cfg").exists():
         subprocess.run(["raft", "setup", "-d"], cwd=home, env=penv, check=True, timeout=1800,
                        stdout=sys.stdout, stderr=subprocess.STDOUT)
-    # 3. run, retrying a silent setup (dead gitlab.com connections)
+    # 3. set the project up, retrying a setup that goes silent (dead gitlab.com connections); then run it
     deadline = time.monotonic() + float(env.get("IGI_RUN_HOURS", "48")) * 3600
-    cmd = raft_command(spec, wf, env, manifest, fastqs_uri)
-    seen = None
+    proj = home / "projects" / project_id(spec)
+
+    def start(cmd):
+        return popen(cmd, cwd=home, env=penv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
     for attempt in range(1, SETUP_ATTEMPTS + 1):
-        proj = home / "projects" / project_id(spec)
-        if proj.exists() and attempt > 1:           # a half-made local project refuses setup flags
+        if proj.exists():                           # a half-made local project refuses setup flags
             subprocess.run(["rm", "-rf", str(proj)], check=False)
         status.set("running", phase="engine", message=f"RAFT setup (attempt {attempt})")
-        proc = popen(cmd, cwd=home, env=penv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
-        seen = watch(proc, status, deadline, SETUP_SILENCE_MINUTES, trace_dir=proj / "logs")
+        proc = start(setup_command(spec, wf, env, manifest, fastqs_uri))
+        seen = watch(proc, status, deadline, SETUP_SILENCE_MINUTES)
         if seen["result"] != "silent":
             break
-        log.warning("RAFT printed nothing for %d minutes before Nextflow started; retrying", SETUP_SILENCE_MINUTES)
-    save_history(gcs, history_uri, home)
+        log.warning("RAFT printed nothing for %d minutes during setup; retrying", SETUP_SILENCE_MINUTES)
+    if seen["result"] is not None or proc.wait() != 0 or not proj.is_dir():
+        code = {"timeout": "run_timeout", "silent": "setup_stalled"}.get(seen["result"], "engine_failed")
+        status.set("failed", code=code, message=failure_message(seen["tail"]) if seen["tail"] else "RAFT setup failed")
+        return 1
+    status.set("running", phase="engine", message="starting Nextflow" + (" (resuming)" if resume else ""))
+    proc = start(run_command(spec, env, fastqs_uri, resume))
+    seen = watch(proc, status, deadline, SETUP_SILENCE_MINUTES, trace_dir=proj / "logs")
+    save_session(gcs, session_uri, home)
     session = last_session_status(home)
     ok = proc.wait() == 0 and seen["result"] in (None, "SUCCESS") and session == "OK"
     if proc.wait() == 0 and seen["result"] is None and session != "OK":

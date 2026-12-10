@@ -101,6 +101,9 @@ def runner_world(tmp_path, lines, code=0, publish=True, trace=("COMPLETED",) * 2
 
     def popen(cmd, **kw):
         calls.append((cmd, kw.get("env")))
+        if "--setup-only" in cmd:                                   # step 1 makes the local project
+            (tmp_path / "projects" / "igi-p105-qc" / "workflow").mkdir(parents=True, exist_ok=True)
+            return FakeProc(["Module setup complete. Configured modules and dependencies are ready."])
         logs = tmp_path / "projects" / "igi-p105-qc" / "logs"       # the trace RAFT's -with-trace leaves
         logs.mkdir(parents=True, exist_ok=True)
         rows = ["task_id\thash\tnative_id\tname\tstatus\texit"] + \
@@ -108,7 +111,7 @@ def runner_world(tmp_path, lines, code=0, publish=True, trace=("COMPLETED",) * 2
         (logs / "trace-20261210.txt").write_text("\n".join(rows) + "\n")
         (logs / ".nextflow").mkdir(exist_ok=True)                     # Nextflow's verdict on the session
         (logs / ".nextflow" / "history").write_text(
-            f"2026-12-10 22:30:00\t28m\tfestering_boyd\t{session}\t0b7fd73b56\tsess-9\tnextflow run main.nf\n")
+            f"2026-12-10 22:30:00\t28m\tfestering_boyd\t{session}\t0b7fd73b56\t9f8e7d6c-aaaa-bbbb-cccc-ddddeeeeffff\tnextflow run main.nf\n")
         return FakeProc(lines, code, write_outputs)
     env = {"IGI_GCP_PROJECT": "example-project", "IGI_GCP_REGION": "us-east1", "IGI_REFS_URI": f"gs://{REFS}/raft",
            "IGI_RUNNER_IMAGE": IMAGE, "IGI_BATCH_SUBNETWORK": "projects/example-project/regions/us-east1/subnetworks/igi"}
@@ -128,7 +131,10 @@ def test_runner_publishes_outputs_and_status(tmp_path, monkeypatch):
     gcs, s, spec_uri, popen, env, calls = runner_world(tmp_path, OK_LINES)
     assert runner_raft.run(spec_uri, gcs=gcs, env=env, popen=popen, home=tmp_path) == 0
     cmd, penv = calls[0]
-    assert penv["NXF_ANSI_LOG"] == "false"
+    assert penv["NXF_ANSI_LOG"] == "false" and cmd[-1] == "--setup-only"
+    run_cmd = calls[1][0]
+    assert run_cmd[:4] == ["raft", "run", "-p", "igi-p105-qc"] and "-w" not in run_cmd and "-i" not in run_cmd
+    assert "--project-bucket" in run_cmd and "--setup-only" not in run_cmd
     assert cmd[:5] == ["raft", "run", "-p", "igi-p105-qc", "-w"] and "--fastqs-bucket" in cmd and "-i" in cmd
     assert cmd[cmd.index("--fastqs-bucket") + 1] == f"gs://{WF}/raft/qc/P105/fastqs"
     assert "igi-run=r-000001" in cmd and "igi-participant=p105" in cmd
@@ -180,20 +186,30 @@ def test_runner_reports_an_engine_failure(tmp_path):
     assert gcs.read_json(s["results_uri"] + "_run/outputs.json") is None
 
 
-def test_runner_keeps_nextflow_history_and_fixes_batch_python(tmp_path, monkeypatch):
-    """A fresh VM has no .nextflow/history, so -resume would resume nothing: it is kept in the bucket. Batch sets
-    CLOUDSDK_PYTHON=/usr/bin/python3, which this image lacks."""
+def test_runner_resumes_the_last_session_and_fixes_batch_python(tmp_path, monkeypatch):
+    """A fresh VM has no .nextflow/history, so RAFT's -resume resumes nothing: the session id is kept in the
+    bucket and named on the next run. Batch sets CLOUDSDK_PYTHON=/usr/bin/python3, which this image lacks."""
     monkeypatch.setattr(runner_raft.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": ""})())
     gcs, s, spec_uri, popen, env, calls = runner_world(tmp_path, OK_LINES)
-    hist = f"{s['workflows_uri']}nextflow-history/"
-    gcs.write_text(hist + ".nextflow/history", "2026-12-10 21:26:05\t28m\tfestering_boyd\tOK\tabc\tsess-1\tnextflow run\n")
+    sess = f"{s['workflows_uri']}nextflow-session"
+    old = "0a1b2c3d-1111-2222-3333-444455556666"
+    gcs.write_text(sess, old + "\n")
     env["CLOUDSDK_PYTHON"] = "/nonexistent/python3"
     assert runner_raft.run(spec_uri, gcs=gcs, env=env, popen=popen, home=tmp_path) == 0
-    assert "sess-1" in (tmp_path / ".nextflow" / "history").read_text()          # restored before RAFT ran
-    assert calls[0][1]["CLOUDSDK_PYTHON"] != "/nonexistent/python3"
-    (tmp_path / ".nextflow" / "history").write_text("new session sess-2\n")
-    runner_raft.save_history(gcs, hist, tmp_path)
-    assert gcs.read_text(hist + ".nextflow/history") == "new session sess-2\n"
+    assert len(calls) == 2
+    cmd, penv = calls[-1]
+    assert cmd[-3:] == ["--no-resume", "--nf-params", f"-resume {old}"] and penv["NXF_IGNORE_RESUME_HISTORY"] == "true"
+    assert not (tmp_path / "projects" / "igi-p105-qc" / "logs" / ".nextflow" / "history").read_text().count(old)
+    assert penv["CLOUDSDK_PYTHON"] != "/nonexistent/python3"
+    assert gcs.read_text(sess).strip() == "9f8e7d6c-aaaa-bbbb-cccc-ddddeeeeffff"     # this run's session, for the next
+
+
+def test_runner_without_a_saved_session_lets_raft_resume(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner_raft.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": ""})())
+    gcs, s, spec_uri, popen, env, calls = runner_world(tmp_path, OK_LINES)
+    assert runner_raft.run(spec_uri, gcs=gcs, env=env, popen=popen, home=tmp_path) == 0
+    cmd, penv = calls[-1]
+    assert "--no-resume" not in cmd and "NXF_IGNORE_RESUME_HISTORY" not in penv
 
 
 def test_runner_refuses_a_read_whose_md5_differs(tmp_path):

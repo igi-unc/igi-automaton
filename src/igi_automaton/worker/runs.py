@@ -1,0 +1,330 @@
+"""Workflow runs (WP5): queue QC after confirmation, launch queued runs on Google Batch, follow them to
+the end. Called on every tick (and on a Batch event, which is only a wake-up); every step recomputes
+from LIMS state and is safe to repeat.
+
+1. QC: a participant with confirmed libraries and no QC run queued or running gets one run over all of
+   them (build spec, QC and the gate). Libraries confirmed while a QC run is active wait for the next.
+2. Launch: queued runs, oldest first, while the concurrent-run limit has room and (for automatic runs)
+   launches are not paused. The run spec goes to <results_uri>_run/run_spec.json; one Batch head job
+   runs the runner on it. A QC run's libraries move to qc_running.
+3. Follow: a running run's _run/status.json becomes the LIMS progress; the Batch job's state decides
+   the end. After a QC run, quick-qc's verdicts are posted per library and each library moves to
+   eligible or blocked. A failed run is never relaunched automatically: a person retries it.
+
+Logs carry run ids and counts, never file names.
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+
+from .. import contracts, raft_manifest
+from ..gcs import join
+from . import batch as B
+from .lims import Conflict, Lims, LimsError
+from .qc_results import find, results as qc_results
+from .settings import Settings
+
+log = logging.getLogger("igi.worker.runs")
+ACTIVE = ["queued", "running"]
+RUN_ROLES = ["subscribers_runs", "admins"]          # a failed or silent run
+ADMINS = ["admins"]                                 # an identity FAIL (build spec, QC and the gate)
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _age_minutes(ts: str | None) -> float:
+    if not ts:
+        return 0.0
+    t = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - t).total_seconds() / 60
+
+
+@dataclass
+class Summary:
+    queued: int = 0
+    launched: int = 0
+    progressed: int = 0
+    succeeded: int = 0
+    failed: int = 0
+    problems: list[str] = field(default_factory=list)
+
+
+class Runs:
+    def __init__(self, settings: Settings, lims: Lims, gcs, batch):
+        self.s, self.lims, self.gcs, self.batch = settings, lims, gcs, batch
+
+    # ---------------------------------------------------------------- settings
+    @property
+    def wfs(self) -> dict:
+        return self.s.workflows["workflows"]
+
+    def _qc_workflows(self) -> list[str]:
+        return [n for n, w in self.wfs.items() if w["trigger"] == "on_confirmation" and w.get("auto", True)]
+
+    def uris(self, run: dict) -> tuple[str, str]:
+        b = self.s.buckets
+        workflows = f"gs://{b['workflows']}/{self.wfs[run['workflow']]['runner']}/{run['workflow']}/{run['participant']}/"
+        results = f"gs://{b['results']}/{run['participant']}/{run['workflow']}/{run['run_id']}/"
+        return workflows, results
+
+    # ---------------------------------------------------------------- the tick
+    def tick(self) -> Summary:
+        out = Summary()
+        for step in (self.queue_qc, self.launch_queued, self.follow_running):
+            try:
+                step(out)
+            except LimsError as e:
+                out.problems.append(f"{step.__name__}: LIMS HTTP {e.status}")
+                log.error("%s: %s", step.__name__, e)
+        return out
+
+    # ---------------------------------------------------------------- 1. QC
+    def queue_qc(self, out: Summary) -> None:
+        for wf in self._qc_workflows():
+            confirmed = self.lims.libraries(["confirmed"])
+            if not confirmed:
+                return
+            busy = {r["participant"] for r in self.lims.runs(ACTIVE, workflow=wf)}
+            by_part: dict[str, list[int]] = {}
+            for lib in confirmed:
+                if lib.get("participant"):
+                    by_part.setdefault(lib["participant"], []).append(lib["library_id"])
+            for part, ids in sorted(by_part.items()):
+                if part in busy:
+                    continue
+                w = self.wfs[wf]
+                key = contracts.idempotency_key(wf, w["version"], ids, w.get("params") or {})
+                body = {"workflow": wf, "version": w["version"], "runner": w["runner"], "participant": part,
+                        "input_library_ids": sorted(ids), "idempotency_key": key, "supersedes": None,
+                        "params": w.get("params") or {}, "bypass_ids": []}
+                try:
+                    run = self.lims.create_run(body)
+                except Conflict:
+                    continue          # this set was run before (failed or done): a person retries it
+                out.queued += 1
+                log.info("queued %s run %s (%d libraries)", wf, run["run_id"], len(ids))
+
+    # ---------------------------------------------------------------- 2. launch
+    def launch_queued(self, out: Summary) -> None:
+        state = self.lims.automation_state()
+        limit = state.get("max_concurrent_runs") or self.s.workflows["limits"]["max_concurrent_runs"]
+        running = len(self.lims.runs(["running"]))
+        for run in sorted(self.lims.runs(["queued"]), key=lambda r: r["created_at"]):
+            if running >= limit:
+                return
+            if state.get("paused") and run["trigger"] == "auto":
+                continue
+            if run.get("cancel_requested"):
+                self.lims.update_run(run["run_id"], {"state": "cancelled", "ended": now()})
+                continue
+            try:
+                self.launch(run)
+            except LimsError:
+                raise
+            except Exception as e:                 # bad image, quota, spec problem: the launch never started
+                log.error("launch of %s failed: %s", run["run_id"], type(e).__name__)
+                self.lims.update_run(run["run_id"], {"state": "failed", "detail_code": "launch_failed", "ended": now()})
+                self._task_run_failed(run)
+                out.failed += 1
+                continue
+            running += 1
+            out.launched += 1
+
+    def spec(self, run: dict, workflows_uri: str, results_uri: str) -> dict:
+        libs, bypasses = [], []
+        wanted = set(run["input_library_ids"])
+        found: dict[int, dict] = {}
+        for lib in self.lims.participant_libraries(run["participant"])["libraries"]:
+            if lib["library_id"] in wanted:
+                found[lib["library_id"]] = lib
+        deliveries: dict[str, dict] = {}
+        for lid in sorted(wanted):
+            lib = found.get(lid)
+            if lib is None or not lib.get("delivery_id"):
+                raise ValueError(f"library {lid} has no delivery")
+            d = deliveries.get(lib["delivery_id"]) or self.lims.delivery_detail(lib["delivery_id"])
+            deliveries[lib["delivery_id"]] = d
+            files = [{"uri": f["data_uri"], "md5": f["computed_md5"], "size": f["size"]}
+                     for f in d["files"] if f["library_id"] == lid and not f["ignored"] and f["data_uri"]]
+            if not files:
+                raise ValueError(f"library {lid} has no promoted files")
+            entry = {"library_id": lid, "lims_number": lib["lims_number"], "library_type": lib["library_type"],
+                     "files": sorted(files, key=lambda f: f["uri"])}
+            if lib.get("output_id"):
+                entry["output_id"] = lib["output_id"]
+            libs.append(entry)
+            bypasses += lib.get("bypasses") or []
+        spec = {"schema_version": 1, "run_id": run["run_id"], "attempt": run["attempt"], "workflow": run["workflow"],
+                "version": run["version"], "runner": run["runner"], "participant": run["participant"],
+                "idempotency_key": run["idempotency_key"], "libraries": libs,
+                "workflows_uri": workflows_uri, "results_uri": results_uri, "params": run.get("params") or {},
+                "bypasses": bypasses}
+        if run.get("supersedes"):
+            spec["supersedes"] = run["supersedes"]
+        contracts.validate("run_spec", spec)
+        raft_manifest.build(spec)               # refuse a spec RAFT could not run (duplicate names, unknown type)
+        return spec
+
+    def head_job(self, run: dict, spec_uri: str) -> B.HeadJob:
+        env = self.s.environment
+        bt = env.get("batch") or {}
+        image = (env.get("images") or {}).get(f"runner_{run['runner']}")
+        if not image:
+            raise ValueError(f"no runner image for {run['runner']} in the environment file")
+        vars_ = {"IGI_GCP_PROJECT": env["gcp"]["project_id"], "IGI_GCP_REGION": env["gcp"]["region"],
+                 "IGI_REFS_URI": f"gs://{self.s.buckets['refs']}/{run['runner']}", "IGI_RUNNER_IMAGE": image,
+                 "IGI_BATCH_PRIVATE": "1" if bt.get("use_private_address", True) else "0",
+                 "IGI_BATCH_SPOT": "1" if bt.get("spot_tasks", True) else "0"}
+        for k, var in (("network", "IGI_BATCH_NETWORK"), ("subnetwork", "IGI_BATCH_SUBNETWORK"),
+                       ("service_account", "IGI_BATCH_SERVICE_ACCOUNT"), ("max_task_cpus", "IGI_MAX_CPUS"),
+                       ("max_task_memory_gb", "IGI_MAX_MEM_GB")):
+            if bt.get(k):
+                vars_[var] = str(bt[k])
+        return B.HeadJob(job_id=B.job_id(run["run_id"], run["attempt"]), image=image, args=["--spec", spec_uri],
+                         env=vars_, labels={"app": "igi-automaton", "component": "runner", "igi-run": run["run_id"],
+                                            "igi-workflow": run["workflow"].replace("_", "-")},
+                         machine_type=bt.get("head_machine_type", "e2-standard-2"), network=bt.get("network"),
+                         subnetwork=bt.get("subnetwork"), private=bt.get("use_private_address", True),
+                         service_account=bt.get("service_account"))
+
+    def launch(self, run: dict) -> None:
+        workflows_uri, results_uri = self.uris(run)
+        if run.get("workflows_uri") != workflows_uri or run.get("results_uri") != results_uri:
+            run = self.lims.update_run(run["run_id"], {"workflows_uri": workflows_uri, "results_uri": results_uri})
+        spec = self.spec(run, workflows_uri, results_uri)
+        spec_uri = join(results_uri, "_run", "run_spec.json")
+        self.gcs.write_json(spec_uri, spec)
+        jid = self.batch.create(self.head_job(run, spec_uri))
+        if run["workflow"] in self._qc_workflows():
+            for lib in spec["libraries"]:
+                try:
+                    self.lims.set_library_state(lib["library_id"], "qc_running", run_id=run["run_id"])
+                except Conflict:
+                    pass                          # already qc_running (a repeated tick)
+        self.lims.update_run(run["run_id"], {"state": "running", "batch_job_id": jid, "started": now(),
+                                             "progress": {"tasks_completed": 0, "phase": "engine",
+                                                          "message": "starting the runner"}})
+        log.info("launched %s run %s as %s", run["workflow"], run["run_id"], jid)
+
+    # ---------------------------------------------------------------- 3. follow
+    def follow_running(self, out: Summary) -> None:
+        stale = self.s.timeouts.get("runner_stale_minutes", 30)
+        for run in self.lims.runs(["running"]):
+            run_dir = join(run["results_uri"], "_run")
+            status = self.gcs.read_json(join(run_dir, "status.json")) or {}
+            detail = status.get("detail") or {}
+            if run.get("cancel_requested"):
+                self.batch.delete(run["batch_job_id"])
+                self.lims.update_run(run["run_id"], {"state": "cancelled", "ended": now()})
+                self._release_qc(run)
+                continue
+            job = self.batch.state(run["batch_job_id"])
+            if job == B.SUCCEEDED and status.get("state") == "succeeded":
+                self.finish(run, out)
+                continue
+            if job in (B.SUCCEEDED, B.FAILED, B.GONE):
+                code = detail.get("code") or ("runner_no_status" if job == B.SUCCEEDED else
+                                              "batch_job_gone" if job == B.GONE else "batch_job_failed")
+                self._fail(run, code, detail, out)
+                continue
+            if status:
+                patch = {"tasks_completed": int(detail.get("tasks_completed") or 0),
+                         "phase": detail.get("phase") if detail.get("phase") in ("engine", "summarizing") else "engine"}
+                for k in ("tasks_total", "tasks_cached"):
+                    if detail.get(k) is not None:
+                        patch[k] = int(detail[k])
+                if detail.get("message"):
+                    patch["message"] = str(detail["message"])[:500]
+                self.lims.update_run(run["run_id"], {"progress": patch})
+                out.progressed += 1
+            if _age_minutes(status.get("updated") or run.get("started")) > stale:
+                self.lims.open_task("run_stale", {"type": "run", "id": run["run_id"]}, f"run_stale:{run['run_id']}",
+                                    RUN_ROLES)
+
+    def finish(self, run: dict, out: Summary) -> None:
+        outputs = self.gcs.read_json(join(run["results_uri"], "_run", "outputs.json")) or {"files": []}
+        if run["workflow"] in self._qc_workflows():
+            self.post_qc(run, outputs["files"])
+        detail = (self.gcs.read_json(join(run["results_uri"], "_run", "status.json")) or {}).get("detail") or {}
+        self.lims.update_run(run["run_id"], {"state": "succeeded", "ended": now(), "progress": {
+            "tasks_completed": int(detail.get("tasks_completed") or 0), "tasks_cached": int(detail.get("tasks_cached") or 0),
+            "phase": "summarizing", "message": f"{len(outputs['files'])} result files published"}})
+        out.succeeded += 1
+        log.info("run %s succeeded (%d files)", run["run_id"], len(outputs["files"]))
+
+    def post_qc(self, run: dict, files: list[dict]) -> None:
+        """quick-qc's verdicts to the LIMS, then each library to eligible or blocked."""
+        spec = self.gcs.read_json(join(run["results_uri"], "_run", "run_spec.json"))
+        names = raft_manifest.run_names(spec["libraries"])
+        metrics = {}
+        for f in files:
+            if f["uri"].endswith(".metrics.json") and f.get("library_id"):
+                metrics[f["library_id"]] = self.gcs.read_json(f["uri"])
+        res = qc_results(self.gcs.read_text(find(files, "qc_samples.tsv")) if find(files, "qc_samples.tsv") else None,
+                         self.gcs.read_text(find(files, "qc_checks.tsv")) if find(files, "qc_checks.tsv") else None,
+                         names, self.s.workflows["gate"]["identity_check"], metrics)
+        report = find(files, "qc_report.html")
+        for lib in spec["libraries"]:
+            r = res.get(lib["library_id"])
+            if r is None:                                   # not in the report: QC did not judge it
+                self.lims.set_library_state(lib["library_id"], "confirmed", run_id=run["run_id"],
+                                            reason_code="qc_run_failed")
+                continue
+            if report:
+                r["report_uri"] = report
+            body = {"workflow_id": run["workflow"], "workflow_version": run["version"], "workflow_run_id": run["run_id"],
+                    "instance": "igi", "results": [r]}
+            try:
+                self.lims.post_qc(lib["lims_number"], body)
+            except LimsError as e:
+                if e.status != 400 or "metrics" not in r:
+                    raise
+                r.pop("metrics")                            # keep the verdict even if a metric is refused
+                self.lims.post_qc(lib["lims_number"], body)
+            self._judge(run, lib, r)
+
+    def _judge(self, run: dict, lib: dict, r: dict) -> None:
+        ident = next((c["status"] for c in r["checks"] if c["check"] == self.s.workflows["gate"]["identity_check"]), "NA")
+        try:
+            self.lims.set_library_state(lib["library_id"], "eligible", run_id=run["run_id"], reason_code="qc_pass")
+            return
+        except Conflict:
+            pass                                            # the gate says no: QC or identity did not pass
+        code = "identity_fail" if ident == "FAIL" else "qc_fail"
+        self.lims.set_library_state(lib["library_id"], "blocked", run_id=run["run_id"], reason_code=code)
+        if ident == "FAIL":
+            self.lims.open_task("identity_failed", {"type": "library", "id": lib["library_id"]},
+                                f"identity_failed:{lib['library_id']}:{run['run_id']}", ADMINS)
+
+    def _fail(self, run: dict, code: str, detail: dict, out: Summary) -> None:
+        body = {"state": "failed", "ended": now(), "detail_code": code if code.replace("_", "").isalnum() else "failed"}
+        if detail.get("message"):
+            body["progress"] = {"tasks_completed": int(detail.get("tasks_completed") or 0),
+                                "message": str(detail["message"])[:500]}
+        try:
+            self.lims.update_run(run["run_id"], body)
+        except LimsError:
+            body.pop("progress", None)
+            self.lims.update_run(run["run_id"], body)
+        self._release_qc(run)
+        self._task_run_failed(run)
+        out.failed += 1
+        log.warning("run %s failed: %s", run["run_id"], code)
+
+    def _release_qc(self, run: dict) -> None:
+        """A QC run that ended without verdicts returns its libraries to confirmed (they wait for a retry)."""
+        if run["workflow"] not in self._qc_workflows():
+            return
+        for lid in run["input_library_ids"]:
+            try:
+                self.lims.set_library_state(lid, "confirmed", run_id=run["run_id"], reason_code="qc_run_failed")
+            except Conflict:
+                pass
+
+    def _task_run_failed(self, run: dict) -> None:
+        self.lims.open_task("run_failed", {"type": "run", "id": run["run_id"]}, f"run_failed:{run['run_id']}",
+                            RUN_ROLES)

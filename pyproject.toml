@@ -19,6 +19,10 @@ worker = [
   "gunicorn>=22",
   "requests>=2.32",
   "google-cloud-storage>=2.18",
+  "google-cloud-batch>=0.17",
+]
+runner = [
+  "google-cloud-storage>=2.18",
 ]
 dev = [
   "pytest>=8",
@@ -34,6 +38,7 @@ igi_automaton = ["*.yaml"]
 
 [project.scripts]
 igi-check-sensitive = "igi_automaton.check_sensitive:main"
+igi-raft-runner = "igi_automaton.runner_raft:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

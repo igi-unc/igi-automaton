@@ -16,6 +16,7 @@
       "additionalProperties": false,
       "properties": {
         "code": {"description": "Machine-readable reason, e.g. engine_failed, inputs_missing.", "type": "string", "pattern": "^[a-z][a-z0-9_]{1,63}$"},
+        "phase": {"description": "engine while the workflow runs; summarizing while the runner collects and publishes the results.", "enum": ["engine", "summarizing"]},
         "message": {"type": "string", "maxLength": 2000},
         "tasks_completed": {"type": "integer", "minimum": 0},
         "tasks_total": {"type": "integer", "minimum": 0},

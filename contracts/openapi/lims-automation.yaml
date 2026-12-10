@@ -964,13 +964,20 @@ components:
     RunProgress:
       description: The runner's last reported task count and message, and when the LIMS recorded it.
       type: object
-      required: [tasks_completed, tasks_total, tasks_cached, message, updated]
+      required: [tasks_completed, tasks_total, tasks_cached, message, phase, updated]
       properties:
         tasks_completed: {type: integer, minimum: 0}
         tasks_total: {type: [integer, 'null'], minimum: 0}
         tasks_cached: {type: integer, minimum: 0}
         message: {type: [string, 'null'], maxLength: 500}
+        phase: {$ref: '#/components/schemas/RunPhase'}
         updated: {$ref: '#/components/schemas/Timestamp'}
+
+    RunPhase:
+      description: |
+        Where a running run is: `engine` while the workflow's tasks run, `summarizing` once the engine
+        has finished and the runner is collecting and publishing the results.
+      enum: [engine, summarizing]
 
     RunProgressPatch:
       type: object
@@ -981,6 +988,7 @@ components:
         tasks_total: {type: integer, minimum: 0, description: Omit while the engine does not know it yet.}
         tasks_cached: {type: integer, minimum: 0}
         message: {type: string, maxLength: 500}
+        phase: {$ref: '#/components/schemas/RunPhase'}
 
     RunPatch:
       type: object

@@ -1,0 +1,304 @@
+"""The RAFT runner (build spec, Runner interface and RAFT runner): one run spec in, status and
+outputs out, in <results_uri>_run/. It never calls the LIMS or Slack.
+
+    igi-raft-runner --spec gs://<results>/<participant>/<workflow>/<run_id>/_run/run_spec.json
+
+Settings arrive as environment variables set by the worker on the Batch job:
+  IGI_GCP_PROJECT, IGI_GCP_REGION       where task jobs run
+  IGI_REFS_URI                          RAFT references bucket prefix (gs://<refs>/raft)
+  IGI_BATCH_NETWORK, IGI_BATCH_SUBNETWORK, IGI_BATCH_PRIVATE ("1"), IGI_BATCH_SPOT ("1"),
+  IGI_BATCH_SERVICE_ACCOUNT             optional; Nextflow's task jobs
+  IGI_MAX_CPUS, IGI_MAX_MEM_GB          optional; RAFT --max-cpus / --max-mem
+  IGI_RUNNER_IMAGE                      this image, by digest (recorded in versions.json)
+  IGI_RUN_HOURS                         wall-clock limit for the engine (default 48)
+
+Layout: the RAFT project lives under the run's workflows_uri (one project per participant and
+workflow, so a re-run reuses the engine cache); reads are copied (server side) to
+<workflows_uri>fastqs/ under the names the manifest uses; outputs are copied to results_uri.
+Exit code 0 only on success. Running the same spec again resumes.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import contracts, raft_manifest
+from .gcs import Gcs, join
+
+log = logging.getLogger("igi.runner")
+
+RAFT_VERSION = "1.5.3"
+HEARTBEAT_SECONDS = 60
+SETUP_SILENCE_MINUTES = 20      # RAFT can hang on a dead gitlab.com connection before Nextflow starts
+SETUP_ATTEMPTS = 3
+PROCESS_LINE = re.compile(r"^\[PROCESS [0-9a-f]{2}/[0-9a-f]{6}\]")
+END_LINE = re.compile(r"^\[(SUCCESS|FAILED)\] completed=(\d+) failed=(\d+) cached=(\d+)")
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def project_id(spec: dict) -> str:
+    """One RAFT project per participant and workflow: re-runs reuse its work directory (cache)."""
+    return f"igi-{spec['participant'].lower()}-{spec['workflow'].replace('_', '-')}"
+
+
+def nextflow_profile(env: dict) -> str:
+    lines = ["process.executor = 'google-batch'",
+             f"google.project = '{env['IGI_GCP_PROJECT']}'",
+             f"google.location = '{env['IGI_GCP_REGION']}'",
+             f"google.region = '{env['IGI_GCP_REGION']}'",
+             f"google.batch.spot = {'true' if env.get('IGI_BATCH_SPOT', '1') == '1' else 'false'}",
+             "google.batch.maxSpotAttempts = 5",
+             "google.batch.bootDiskSize = '50 GB'",
+             f"google.batch.usePrivateAddress = {'true' if env.get('IGI_BATCH_PRIVATE', '1') == '1' else 'false'}",
+             "process.container = 'ubuntu:22.04'",
+             "docker.enabled = true",
+             "executor.queueSize = 25"]
+    for key, var in (("network", "IGI_BATCH_NETWORK"), ("subnetwork", "IGI_BATCH_SUBNETWORK"),
+                     ("serviceAccountEmail", "IGI_BATCH_SERVICE_ACCOUNT")):
+        if env.get(var):
+            lines.append(f"google.batch.{key} = '{env[var]}'")
+    return "profiles {\n  igi_batch {\n" + "".join(f"    {l}\n" for l in lines) + "  }\n}\n"
+
+
+class Status:
+    """_run/status.json, rewritten on every change and at least every HEARTBEAT_SECONDS."""
+
+    def __init__(self, gcs, uri: str, run_id: str):
+        self.gcs, self.uri, self.run_id = gcs, uri, run_id
+        self.state, self.detail = "starting", {"phase": "engine", "tasks_completed": 0, "tasks_cached": 0}
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+
+    def set(self, state: str | None = None, **detail) -> None:
+        with self._lock:
+            if state:
+                self.state = state
+            self.detail.update({k: v for k, v in detail.items() if v is not None})
+            self._write()
+
+    def _write(self) -> None:
+        body = {"schema_version": 1, "run_id": self.run_id, "state": self.state, "updated": now(),
+                "detail": dict(self.detail)}
+        try:
+            self.gcs.write_json(self.uri, body)
+        except Exception as e:                  # a missed heartbeat is not fatal; the next one retries
+            log.warning("status write failed: %s", type(e).__name__)
+
+    def start_heartbeat(self) -> None:
+        def beat():
+            while not self._stop.wait(HEARTBEAT_SECONDS):
+                with self._lock:
+                    self._write()
+        threading.Thread(target=beat, daemon=True).start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+
+def raft_command(spec: dict, wf: dict, env: dict, manifest: Path, fastqs_uri: str) -> list[str]:
+    cmd = ["raft", "run", "-p", project_id(spec), "-w", wf["raft_workflow"], "-v", spec["version"],
+           "-m", str(manifest), "--workflow-profile", wf.get("raft_workflow_profile", "standard"),
+           "--profile", "igi_batch",
+           "--project-bucket", spec["workflows_uri"].rstrip("/"),
+           "--references-bucket", env["IGI_REFS_URI"].rstrip("/"),
+           "--fastqs-bucket", fastqs_uri.rstrip("/"),
+           "--resource-label", f"igi-run={spec['run_id']}",
+           "--resource-label", f"igi-participant={spec['participant'].lower()}"]
+    if wf.get("raft_input"):
+        cmd += ["-i", wf["raft_input"]]
+    if env.get("IGI_MAX_CPUS"):
+        cmd += ["--max-cpus", env["IGI_MAX_CPUS"]]
+    if env.get("IGI_MAX_MEM_GB"):
+        cmd += ["--max-mem", f"{env['IGI_MAX_MEM_GB']}.GB"]
+    return cmd
+
+
+def watch(proc, status: Status, deadline: float, silence_minutes: float, clock=time.monotonic) -> dict:
+    """Read RAFT's output; count tasks for the status file. Returns {result, completed, failed, cached,
+    started_engine, last}: result is SUCCESS, FAILED, silent (no output before Nextflow started) or timeout."""
+    out = {"result": None, "completed": 0, "failed": 0, "cached": 0, "started_engine": False, "last": ""}
+    last_line = [clock()]
+    lines: list[str] = []
+
+    def reader():
+        for raw in proc.stdout:
+            lines.append(raw.rstrip("\n"))
+            last_line[0] = clock()
+    t = threading.Thread(target=reader, daemon=True)
+    t.start()
+    seen = 0
+    while True:
+        while seen < len(lines):
+            line = lines[seen]
+            seen += 1
+            sys.stdout.write(line + "\n")
+            out["last"] = line[-300:]
+            if PROCESS_LINE.match(line):
+                out["started_engine"] = True
+                out["completed"] += 1          # submissions; the end line gives the true counts
+                status.set("running", tasks_completed=out["completed"], message=line[:200])
+            m = END_LINE.match(line)
+            if m:
+                out.update(result=m.group(1), completed=int(m.group(2)), failed=int(m.group(3)), cached=int(m.group(4)))
+                status.set(tasks_completed=out["completed"] + out["cached"], tasks_cached=out["cached"])
+        if proc.poll() is not None and not t.is_alive() and seen >= len(lines):
+            return out
+        if clock() > deadline:
+            out["result"] = "timeout"
+            proc.kill()
+            return out
+        if not out["started_engine"] and clock() - last_line[0] > silence_minutes * 60:
+            out["result"] = "silent"
+            proc.kill()
+            return out
+        time.sleep(1)
+
+
+def output_kind(rel: str) -> str:
+    """A kind for outputs.json from the file's place under outputs/: qc/qc_report/qc_checks.tsv -> qc.qc_report."""
+    parts = [p for p in rel.split("/") if p]
+    head = [p for p in parts[:-1] if not p.isupper() and p != raft_manifest.DATASET][:2] or ["file"]
+    kind = ".".join(re.sub(r"[^a-z0-9_-]+", "_", p.lower()) for p in head).strip("._-")
+    return kind if re.match(r"^[a-z][a-z0-9_.-]{1,63}$", kind) else "file"
+
+
+def publish(gcs, spec: dict, names: dict[int, str], outputs_uri: str) -> list[dict]:
+    """Copy the project's outputs to results_uri; one outputs.json entry per file."""
+    files = []
+    for obj in gcs.list(outputs_uri.rstrip("/") + "/"):
+        rel = obj.uri[len(outputs_uri.rstrip("/")) + 1:]
+        dst = join(spec["results_uri"], rel)
+        copied = gcs.copy(obj.uri, dst)
+        entry = {"uri": dst, "md5": copied.md5 or gcs.md5(dst), "size": copied.size, "kind": output_kind(rel)}
+        for lid, run_name in names.items():
+            if f"/{run_name}/" in f"/{rel}" or f"__{run_name}." in rel or f"-{run_name}." in rel:
+                entry["library_id"] = lid
+                break
+        files.append(entry)
+    return files
+
+
+def versions(spec: dict, wf: dict, env: dict, nextflow_version: str) -> dict:
+    body = {"schema_version": 1, "run_id": spec["run_id"],
+            "workflow": {"name": spec["workflow"], "version": spec["version"]},
+            "engine": {"name": "nextflow", "version": nextflow_version or "unknown",
+                       "wrapper": {"name": "raft", "version": RAFT_VERSION}},
+            "runner_image": env.get("IGI_RUNNER_IMAGE") or "unknown@sha256:" + "0" * 64,
+            "images": [], "references": [{"name": "raft-references", "version": "staged",
+                                         "uri": env["IGI_REFS_URI"].rstrip("/") + "/"}]}
+    return body
+
+
+def run(spec_uri: str, gcs=None, env: dict | None = None, popen=subprocess.Popen, home: Path | None = None) -> int:
+    gcs = gcs or Gcs()
+    env = dict(os.environ if env is None else env)
+    spec = gcs.read_json(spec_uri)
+    if spec is None:
+        log.error("no run spec at the given URI")
+        return 2
+    errors = list(contracts.validator("run_spec").iter_errors(spec))
+    run_dir = spec_uri.rsplit("/", 1)[0]
+    status = Status(gcs, join(run_dir, "status.json"), spec.get("run_id", "r-000000"))
+    if errors:
+        status.set("failed", code="spec_invalid", message=f"{len(errors)} problem(s) in the run spec")
+        return 2
+    env["IGI_RUN_ID"] = spec["run_id"]
+    wf = contracts.workflows_config()["workflows"][spec["workflow"]]
+    status.set("starting", phase="engine", message="staging reads")
+    status.start_heartbeat()
+    try:
+        return _run(spec, wf, env, gcs, status, run_dir, popen, home)
+    except Exception as e:                       # report, never leave the status at running
+        log.exception("runner failed")
+        status.set("failed", code="runner_error", message=type(e).__name__)
+        return 1
+    finally:
+        status.stop()
+
+
+def _run(spec, wf, env, gcs, status, run_dir, popen, home) -> int:
+    # 1. reads: copy each file next to the project under the name the manifest uses
+    fastqs_uri = join(spec["workflows_uri"], "fastqs") + "/"
+    for lib in spec["libraries"]:
+        for f in lib["files"]:
+            dst = join(fastqs_uri, raft_manifest.staged_name(lib, f["uri"]))
+            existing = {o.uri: o for o in gcs.list(dst)}
+            if dst in existing and existing[dst].md5 == f["md5"]:
+                continue
+            copied = gcs.copy(f["uri"], dst)
+            if copied.md5 and copied.md5 != f["md5"]:
+                status.set("failed", code="inputs_mismatch", message="a copied read file does not match its MD5")
+                return 1
+    # 2. RAFT home, Nextflow profile, manifest
+    home = home or Path(env.get("IGI_RAFT_HOME", "/raft"))
+    home.mkdir(parents=True, exist_ok=True)
+    (home / ".nextflow").mkdir(exist_ok=True)
+    (home / ".nextflow" / "config").write_text(nextflow_profile(env))
+    manifest = home / "igi.manifest"
+    manifest.write_text(raft_manifest.build(spec))
+    names = raft_manifest.run_names(spec["libraries"])
+    penv = {**env, "HOME": str(home), "NXF_HOME": str(home / ".nextflow"), "PYTHONUNBUFFERED": "1",
+            "NXF_CLOUDCACHE_PATH": join(spec["workflows_uri"], "nextflow-cache")}
+    if not (home / ".raft.cfg").exists():
+        subprocess.run(["raft", "setup", "-d"], cwd=home, env=penv, check=True, timeout=1800,
+                       stdout=sys.stdout, stderr=subprocess.STDOUT)
+    # 3. run, retrying a silent setup (dead gitlab.com connections)
+    deadline = time.monotonic() + float(env.get("IGI_RUN_HOURS", "48")) * 3600
+    cmd = raft_command(spec, wf, env, manifest, fastqs_uri)
+    seen = None
+    for attempt in range(1, SETUP_ATTEMPTS + 1):
+        proj = home / "projects" / project_id(spec)
+        if proj.exists() and attempt > 1:           # a half-made local project refuses setup flags
+            subprocess.run(["rm", "-rf", str(proj)], check=False)
+        status.set("running", phase="engine", message=f"RAFT setup (attempt {attempt})")
+        proc = popen(cmd, cwd=home, env=penv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        seen = watch(proc, status, deadline, SETUP_SILENCE_MINUTES)
+        if seen["result"] != "silent":
+            break
+        log.warning("RAFT printed nothing for %d minutes before Nextflow started; retrying", SETUP_SILENCE_MINUTES)
+    if seen["result"] != "SUCCESS" or proc.wait() != 0:
+        code = {"timeout": "run_timeout", "silent": "setup_stalled"}.get(seen["result"], "engine_failed")
+        status.set("failed", code=code, message=seen["last"] or "RAFT exited without a result")
+        return 1
+    # 4. publish
+    status.set("running", phase="summarizing", message="copying results")
+    outputs_uri = join(spec["workflows_uri"], "projects", project_id(spec), "outputs") + "/"
+    files = publish(gcs, spec, names, outputs_uri)
+    if not files:
+        status.set("failed", code="no_outputs", message="the workflow finished but published no files")
+        return 1
+    gcs.write_json(join(run_dir, "outputs.json"), {"schema_version": 1, "run_id": spec["run_id"], "files": files})
+    nf = ""
+    try:
+        nf = subprocess.run(["nextflow", "-version"], capture_output=True, text=True, timeout=120, env=penv).stdout
+        nf = (re.search(r"version (\S+)", nf) or [None, ""])[1]
+    except Exception:
+        pass
+    gcs.write_json(join(run_dir, "versions.json"), versions(spec, wf, env, nf))
+    status.set("succeeded", phase="summarizing", message=f"{len(files)} files published",
+               tasks_completed=seen["completed"] + seen["cached"], tasks_cached=seen["cached"])
+    return 0
+
+
+def main(argv=None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--spec", required=True, help="gs:// URI of run_spec.json")
+    args = ap.parse_args(argv)
+    return run(args.spec)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

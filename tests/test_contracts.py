@@ -254,7 +254,7 @@ def test_states_match_the_build_spec():
     s = _openapi()["components"]["schemas"]
     assert s["DeliveryFileState"]["enum"] == ["landed", "verified", "mismatch", "unlisted", "promoted"]
     assert s["DeliveryState"]["enum"] == ["receiving", "incomplete", "awaiting_association", "associated"]
-    assert s["LibraryState"]["enum"] == ["proposed", "confirmed", "qc_running", "eligible", "blocked", "withdrawn"]
+    assert s["LibraryState"]["enum"] == ["submitted", "proposed", "confirmed", "qc_running", "eligible", "blocked", "withdrawn"]
     assert s["RunState"]["enum"] == ["queued", "running", "succeeded", "failed", "cancelled"]
 
 

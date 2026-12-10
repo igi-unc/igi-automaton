@@ -6,17 +6,15 @@
 | --- | --- |
 | 2026-12-08 | Build against IGI Sample Nomenclature **v2.3**: fixed 39-character sample ID, timepoint DPNNNN/DMNNNN, assay tag ROLE-ASSAY-PLATFORM, output ID SQNNNNN/MSNNNNN. igi-lims moves from v2.1 to v2.3 as part of WP2. |
 
-## Made in WP0, waiting for the human lead
+## W1-W5, settled by the human lead on 2026-12-09
 
-Each is built so that changing it is a contract change, not a redesign.
-
-| # | Where v2.3 and the build spec meet | What WP0 assumes |
+| # | Question | Decision |
 | --- | --- | --- |
-| W1 | v2.3 Section 6 says files are renamed on ingest; the build spec says objects in the data bucket are never renamed or re-copied, and files are promoted before anyone confirms what they are. | The data bucket keeps original paths. The LIMS stores the v2.3 name as `canonical_name` on each file once the library is confirmed; runners may stage files under it. |
-| W2 | v2.3 sets tumor or normal per output, never from the specimen code (AML blood is tumor). The build spec's association check compares the tube's specimen. | Role comes from the library type the user confirms. The association check compares the tube's material with the type's `accepted_materials` only. |
-| W3 | v2.3 adds LIMS-issued output IDs; the build spec has none. | `output_id` is an optional field on each library. A file name carrying one gives an exact proposal (`evidence: output_id`). Whether the LIMS issues output IDs before submission is a WP2 question. |
-| W4 | The 15 LENS library types have no v2.3 tags. | One-to-one mapping in `contracts/library_types.yaml`. PacBio uses the proposed platform PCB. v2.3's T-SCVDJ-ONT has no LENS input type. |
-| W5 | Accepted tube materials per library type. | Proposed lists in `contracts/library_types.yaml`; a mismatch needs a stated reason, never blocks. |
+| W1 | Rename files on ingest (v2.3 Section 6)? | No. Cloud Storage has no links, so objects keep their original names and the LIMS records each file's v2.3 name as `canonical_name`. |
+| W2 | Tumor or normal: library type or tube? | The tube's specimen, checked against the library type's role at confirmation. Tumor specimens come from the LIMS configuration, per cohort where needed (AML blood and marrow are tumor). A disagreement needs a reason. |
+| W3 | Output IDs | Issued by the LIMS when a user records a sequencing submission: one library per requested type, created before data arrives, its output ID on the facility's sample sheet. Data with no submitted library gets an output ID at confirmation. Build spec updated. |
+| W4 | Library types to v2.3 tags | One-to-one, as in `contracts/library_types.yaml`. |
+| W5 | Accepted tube materials | Every library is a LIB record in the LIMS, made in-house (a labelled tube) or by the facility (a record derived from the tube handed over, held by the facility). The check walks up from the LIB past LIB and CDN steps: the first material reached must be in the type's `source_materials`. LIB and CDN join the LIMS material list. |
 
 ## Open decisions of the build spec (defaults in `config/workflows.yaml`)
 
@@ -45,3 +43,30 @@ Each is built so that changing it is a contract change, not a redesign.
   If so: an external HTTPS load balancer in front of the LIMS with a Cloud Armor allow-list of UNC's
   ranges (from UNC ITS), and/or Identity-Aware Proxy with institutional accounts. Neither needs the
   VPC, which holds only the database. Not available in `shared_editor` mode.
+
+## LIMS automation API (WP2 part 2, igi-lims)
+
+- The LIMS carries copies of `contracts/library_types.yaml`, `contracts/notifications/templates.yaml`
+  and `config/workflows.yaml` in `lims/contracts/`; `flask init-db` (run by every deploy) loads the
+  `library_type` code list from them. A contract change therefore ships with a LIMS release. igi-lims
+  `tests/test_automation_api.py::test_contracts_are_igi_automatons` fails when the copies drift (set
+  `IGI_AUTOMATON_DIR` to a checkout).
+- The worker's generated token is the LIMS's write token (`LIMS_API_WRITE_TOKEN`). The automation API
+  accepts it alone, reads included, and refuses browser sessions, so nobody can make a worker move
+  without the reason a session-only action records.
+- Output IDs (W3): issued when a submission is recorded (`POST /submissions`, session only), or at
+  confirmation for data that arrived with no submission. Never reused, withdrawn libraries included.
+- Libraries (W5): a submission names the tube handed over. A LIB tube is the library (made in-house);
+  any other tube gets a LIB record derived from it, held by the facility, status Shipped. A library
+  made from an extract used up at the facility is recorded anyway (the depleted-parent rule is
+  waived for it, with the reason in the audit log). QC results are posted on the LIB record.
+- `canonical_name` (W1) is `<LIB sample ID>_<tag>_<output ID>` followed by the run's part of the original
+  name (what follows the output ID), or by `_` and the whole original name when it carries none. It is
+  the one field in the API that contains a sample ID, by definition; it is returned by
+  `GET /api/deliveries/{id}` for runners to stage files under and must never reach Slack or logs.
+- Assignee roles: `admins` are active admin accounts, `confirmers` active user and admin accounts,
+  `subscribers_*` accounts in `notification_subscription` (pages for it arrive in WP3). Mentions use
+  `account.slack_user_id`; accounts without one are skipped.
+- Dedupe keys are lowercase: participant IDs go in as `p105`.
+- A library blocked by QC does not flag the QC runs that judged it; a withdrawn library flags every run
+  that used it.

@@ -125,7 +125,8 @@ locals {
   lims_secret_env = {
     LIMS_DATABASE_URL = "lims_database_url"
     LIMS_SECRET_KEY   = "lims_secret_key"
-    LIMS_API_TOKEN    = "lims_api_token"
+    # The worker's token. The LIMS calls it its write token: the automation API (WP2) accepts nothing else.
+    LIMS_API_WRITE_TOKEN = "lims_api_token"
   }
 }
 
@@ -157,6 +158,14 @@ resource "google_cloud_run_v2_service" "lims" {
       env {
         name  = "LIMS_ATTACHMENT_BUCKET"
         value = google_storage_bucket.b["attachments"].name
+      }
+      dynamic "env" {
+        # Base of the links in Slack notices. Without it the LIMS uses the URL the worker called.
+        for_each = try(local.env.lims.url, null) == null ? {} : { LIMS_PUBLIC_URL = local.env.lims.url }
+        content {
+          name  = env.key
+          value = env.value
+        }
       }
       dynamic "env" {
         for_each = local.least ? local.lims_secret_env : {}

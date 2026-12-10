@@ -6,7 +6,7 @@
   "additionalProperties": false,
   "required": ["schema_version", "library_types"],
   "properties": {
-    "schema_version": {"const": 1},
+    "schema_version": {"const": 2},
     "library_types": {
       "type": "array",
       "minItems": 1,
@@ -14,7 +14,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": ["code", "description", "raft_prefix", "role", "assay", "platform", "tag", "analyte",
-                     "single_cell", "lens_minimum_set", "accepted_materials"],
+                     "single_cell", "lens_minimum_set", "source_materials"],
         "properties": {
           "code": {"$ref": "urn:igi-automaton:contracts:common#/$defs/library_type"},
           "description": {"type": "string", "minLength": 1},
@@ -26,9 +26,10 @@
           "analyte": {"enum": ["DNA", "RNA"]},
           "single_cell": {"type": "boolean"},
           "lens_minimum_set": {"enum": ["tumor_dna", "normal_dna", "tumor_rna", null]},
-          "accepted_materials": {
+          "source_materials": {
+            "description": "What the library was made from: never LIB or CDN, which the check walks past (decision W5).",
             "type": "array", "minItems": 1, "uniqueItems": true,
-            "items": {"enum": ["CPU", "FRZ", "SCS", "HMD", "HMR", "DNA", "RNA", "CFD", "CDN", "LIB", "PEP", "SNF", "OCT", "FFP"]}
+            "items": {"enum": ["CPU", "FRZ", "SCS", "HMD", "HMR", "DNA", "RNA", "CFD", "PEP", "SNF", "OCT", "FFP"]}
           }
         }
       }

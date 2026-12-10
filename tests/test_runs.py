@@ -64,7 +64,7 @@ class FakeProc:
 
     def _gen(self):
         for l in self._lines:
-            if l == "Workflow completed!" and self.on_end:
+            if l.startswith("[dc/4bc580]") and self.on_end:
                 self.on_end()
             yield l + "\n"
         self.returncode = self._code
@@ -80,7 +80,7 @@ class FakeProc:
         self.returncode = -9
 
 
-def runner_world(tmp_path, lines, code=0, publish=True, trace=("COMPLETED",) * 2 + ("CACHED",) * 17):
+def runner_world(tmp_path, lines, code=0, publish=True, trace=("COMPLETED",) * 2 + ("CACHED",) * 17, session="OK"):
     gcs = FakeGcs()
     s = spec()
     for f in s["libraries"][0]["files"]:
@@ -106,6 +106,9 @@ def runner_world(tmp_path, lines, code=0, publish=True, trace=("COMPLETED",) * 2
         rows = ["task_id\thash\tnative_id\tname\tstatus\texit"] + \
                [f"{i}\tab/12345{i}\tj{i}\tt{i}\t{st}\t0" for i, st in enumerate(trace)]
         (logs / "trace-20261210.txt").write_text("\n".join(rows) + "\n")
+        (logs / ".nextflow").mkdir(exist_ok=True)                     # Nextflow's verdict on the session
+        (logs / ".nextflow" / "history").write_text(
+            f"2026-12-10 22:30:00\t28m\tfestering_boyd\t{session}\t0b7fd73b56\tsess-9\tnextflow run main.nf\n")
         return FakeProc(lines, code, write_outputs)
     env = {"IGI_GCP_PROJECT": "example-project", "IGI_GCP_REGION": "us-east1", "IGI_REFS_URI": f"gs://{REFS}/raft",
            "IGI_RUNNER_IMAGE": IMAGE, "IGI_BATCH_SUBNETWORK": "projects/example-project/regions/us-east1/subnetworks/igi"}
@@ -117,7 +120,7 @@ OK_LINES = ["RAFT v1.5.3", "N E X T F L O W  ~  version 26.04.6",
             "[skipping] Stored process > manifest_to_qc:qc_tenx_whitelists",
             "[skipping] Stored process > manifest_to_qc:minimap2_index",
             "[29/745eef] Submitted process > manifest_to_qc:qc_resolve_inputs (1)",
-            "[dc/4bc580] Submitted process > manifest_to_qc:qc_report (1)", "Workflow completed!"]
+            "[dc/4bc580] Submitted process > manifest_to_qc:qc_report (1)"]
 
 
 def test_runner_publishes_outputs_and_status(tmp_path, monkeypatch):
@@ -152,13 +155,14 @@ def test_runner_publishes_outputs_and_status(tmp_path, monkeypatch):
     assert versions["engine"]["version"] == "26.04.6" and versions["runner_image"] == IMAGE
 
 
-def test_runner_accepts_raft_completion_without_a_nextflow_summary(tmp_path, monkeypatch):
+def test_runner_trusts_nextflow_history_not_raft_exit_code(tmp_path, monkeypatch):
+    """RAFT 1.5.3 exits 0 when Nextflow fails: the session's history line decides."""
     monkeypatch.setattr(runner_raft.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": ""})())
-    lines = ["[-        ] manifest_to_qc:qc_report -", "Workflow completed!"]
-    gcs, s, spec_uri, popen, env, calls = runner_world(tmp_path, lines)
-    gcs.objects[f"{s['workflows_uri']}projects/igi-p105-qc/outputs/qc/qc_report/qc_samples.tsv"] = b"x"
-    assert runner_raft.run(spec_uri, gcs=gcs, env=env, popen=popen, home=tmp_path) == 0
-    assert gcs.read_json(s["results_uri"] + "_run/status.json")["state"] == "succeeded"
+    gcs, s, spec_uri, popen, env, calls = runner_world(tmp_path, OK_LINES, code=0, session="ERR")
+    assert runner_raft.run(spec_uri, gcs=gcs, env=env, popen=popen, home=tmp_path) == 1
+    st = gcs.read_json(s["results_uri"] + "_run/status.json")
+    assert st["state"] == "failed" and st["detail"]["code"] == "engine_failed"
+    assert gcs.read_json(s["results_uri"] + "_run/outputs.json") is None
 
 
 def test_runner_reports_an_engine_failure(tmp_path):

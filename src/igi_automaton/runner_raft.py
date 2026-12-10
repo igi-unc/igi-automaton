@@ -46,7 +46,6 @@ SETUP_ATTEMPTS = 3
 PROCESS_LINE = re.compile(r"^\[[0-9a-f]{2}/[0-9a-f]{6}\] Submitted process > ")
 STORED_LINE = re.compile(r"^\[skipping\] Stored process > ")
 ERROR_LINE = re.compile(r"error|exception|failed|not found", re.I)
-RAFT_DONE = "Workflow completed!"           # RAFT's own line after Nextflow exits 0
 END_LINE = re.compile(r"^\[(SUCCESS|FAILED)\] completed=(\d+) failed=(\d+) cached=(\d+)")
 
 
@@ -203,8 +202,6 @@ def watch(proc, status: Status, deadline: float, silence_minutes: float, clock=t
                 out["started_engine"] = True
                 out["stored"] += 1
                 out["cached"] += 1
-            if line.strip() == RAFT_DONE and out["result"] is None:
-                out["raft_done"] = True
             m = END_LINE.match(line)
             if m:
                 out.update(result=m.group(1), completed=int(m.group(2)), failed=int(m.group(3)), cached=int(m.group(4)))
@@ -266,6 +263,19 @@ def _histories(home: Path) -> list[Path]:
     for pattern in (".nextflow/history", "projects/*/.nextflow/history", "projects/*/*/.nextflow/history"):
         found += [p for p in home.glob(pattern) if p.is_file()]
     return found
+
+
+def last_session_status(home: Path) -> str | None:
+    """Status of the newest Nextflow session (OK, ERR or -) from .nextflow/history. RAFT 1.5.3 exits 0 even
+    when Nextflow fails, and says 'Workflow completed!' only at INFO, which it does not print: this is the
+    engine's own verdict."""
+    newest = None
+    for p in _histories(home):
+        for row in p.read_text(encoding="utf8", errors="replace").splitlines():
+            f = row.split("\t")
+            if len(f) >= 4 and (newest is None or f[0] >= newest[0]):
+                newest = (f[0], f[3].strip())
+    return newest[1] if newest else None
 
 
 def save_history(gcs, history_uri: str, home: Path) -> None:
@@ -363,7 +373,10 @@ def _run(spec, wf, env, gcs, status, run_dir, popen, home) -> int:
             break
         log.warning("RAFT printed nothing for %d minutes before Nextflow started; retrying", SETUP_SILENCE_MINUTES)
     save_history(gcs, history_uri, home)
-    ok = proc.wait() == 0 and (seen["result"] == "SUCCESS" or (seen["result"] is None and seen.get("raft_done")))
+    session = last_session_status(home)
+    ok = proc.wait() == 0 and seen["result"] in (None, "SUCCESS") and session == "OK"
+    if proc.wait() == 0 and seen["result"] is None and session != "OK":
+        log.warning("RAFT exited 0 but the last Nextflow session is %s", session)
     if not ok:
         code = {"timeout": "run_timeout", "silent": "setup_stalled"}.get(seen["result"], "engine_failed")
         status.set("failed", code=code, message=failure_message(seen["tail"]),

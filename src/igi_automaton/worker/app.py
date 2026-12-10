@@ -24,6 +24,11 @@ log = logging.getLogger("igi.worker")
 
 
 def create_app(settings: Settings | None = None, ingest: Ingest | None = None, runs: Runs | None = None) -> Flask:
+    if not logging.getLogger("igi").handlers:      # gunicorn leaves the root logger at WARNING: keep the INFO lines
+        h = logging.StreamHandler()
+        h.setFormatter(logging.Formatter("%(levelname)s %(name)s %(message)s"))
+        logging.getLogger("igi").addHandler(h)
+        logging.getLogger("igi").setLevel(logging.INFO)
     app = Flask(__name__)
     state: dict = {}
 

@@ -8,13 +8,21 @@ ARG RAFT_VERSION=1.5.3
 # RAFT 1.5.3 requires Nextflow 26.04.6 (raft/utils.py RAFT_REQUIRED_NEXTFLOW_VERSION) and sets NXF_VER to it.
 ARG NEXTFLOW_VERSION=26.04.6
 ARG NF_GOOGLE_VERSION=1.27.3
+# RAFT checks for Apptainer, wget and bzip2 before every command (raft/__main__.py check_system_dependencies).
+# Batch tasks run in Docker, so Apptainer is never used here, but bypassing the check would also skip its
+# Nextflow and Java checks.
+ARG APPTAINER_VERSION=1.3.6
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
     DEBIAN_FRONTEND=noninteractive
 
-# Java for Nextflow, git for RAFT's module fetches, procps for Nextflow's task monitor, gsutil for RAFT.
+# Java for Nextflow, git for RAFT's module fetches, procps for Nextflow's task monitor, gsutil for RAFT,
+# wget, bzip2 and Apptainer for RAFT's dependency check.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends openjdk-17-jre-headless git curl ca-certificates procps gnupg \
+ && apt-get install -y --no-install-recommends openjdk-17-jre-headless git curl ca-certificates procps gnupg wget bzip2 \
+ && curl -fsSL -o /tmp/apptainer.deb \
+      "https://github.com/apptainer/apptainer/releases/download/v${APPTAINER_VERSION}/apptainer_${APPTAINER_VERSION}_amd64.deb" \
+ && apt-get install -y --no-install-recommends /tmp/apptainer.deb && rm /tmp/apptainer.deb \
  && curl -fsSL https://packages.cloud.google.com/apt/doc/apt-key.gpg | gpg --dearmor -o /usr/share/keyrings/cloud.google.gpg \
  && echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" \
       > /etc/apt/sources.list.d/google-cloud-sdk.list \
@@ -40,6 +48,6 @@ COPY pyproject.toml ./
 COPY src ./src
 COPY contracts ./contracts
 COPY config ./config
-RUN pip install -e ".[runner]" && raft --version
+RUN pip install -e ".[runner]" && raft --version && apptainer --version
 
 ENTRYPOINT ["igi-raft-runner"]

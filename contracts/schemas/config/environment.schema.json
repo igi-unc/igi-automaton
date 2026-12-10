@@ -225,6 +225,21 @@
       "description": "Retention policy on the data bucket: objects cannot be deleted or replaced for this many days. Required in production. Terraform never locks the policy; locking is irreversible and is a person's decision.",
       "type": "integer",
       "minimum": 1
+    },
+    "images": {
+      "description": "Container images deployed in this environment, each by digest (repository@sha256:...). Omitted ones run a public placeholder until their package publishes an image.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "lims": {
+          "type": "string",
+          "pattern": "^[a-z0-9.-]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$"
+        },
+        "worker": {
+          "type": "string",
+          "pattern": "^[a-z0-9.-]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$"
+        }
+      }
     }
   },
   "$defs": {

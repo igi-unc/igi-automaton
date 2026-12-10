@@ -7,8 +7,9 @@ info:
     The worker reaches the LIMS only through this API. The two repositories share contracts, not
     code or database access.
 
-    * Authentication: the existing write token in the `X-Api-Token` header. It is accepted on every
-      operation below.
+    * Authentication: the existing write token in the `X-Api-Token` header, on every operation below,
+      reads included. A browser session is refused even for an admin: a person acts through the
+      session-only actions, which record who and why.
     * Tubes are named by six-digit LIMS number. No request or response here carries a sample ID.
     * Every state change is written to the LIMS audit log with the worker or a user as actor.
     * Every write is idempotent: Pub/Sub may deliver an event more than once and the worker
@@ -40,7 +41,8 @@ x-existing-endpoints:
     - POST /api/samples/{key}/qc
     - GET /api/samples/{key}/qc
   qc_mapping: |
-    QC is per library. The worker posts one result per library to POST /api/samples/{lims_number}/qc
+    QC is per library. The worker posts one result per library to POST /api/samples/{lims_number}/qc,
+    where lims_number is the library's own (its LIB record, decision W5),
     with workflow_run_id = the run id, workflow_id = the workflow name, and each result's `library`
     set to "L" + the library id (e.g. L412). The same-person verdict is the check named by
     gate.identity_check in config/workflows.yaml, with status pass / fail / not_assessed standing
@@ -200,9 +202,12 @@ paths:
       operationId: putProposals
       summary: Write proposed libraries for the delivery.
       description: |
-        Replaces every `proposed` library of the delivery. Rejected with 409 once a user has
-        confirmed the delivery. A proposal may leave lims_number or library_type null when the
-        worker is unsure; the user fills them in.
+        Replaces every `proposed` library of the delivery: a submitted library it named goes back
+        to `submitted`, a new one is deleted. Rejected with 409 once a user has confirmed the
+        delivery. A proposal names a submitted library by `library_id` (found by the output ID in a
+        file name, or as the only submitted library of that tube and type; its tube and type may be
+        repeated, not changed), or proposes a new library, leaving lims_number or library_type null
+        when the worker is unsure; the user fills them in.
       requestBody:
         required: true
         content:
@@ -301,6 +306,12 @@ paths:
         confirmed (the QC run failed and the library waits for the next one); eligible -> blocked
         (a later same-person FAIL). Everything else, including withdrawing and any bypass, is
         session-only and rejected with 409.
+
+        The LIMS refuses `eligible` (409) unless the newest recorded QC status is in
+        gate.qc_pass_statuses and the same-person verdict is PASS or NA, each or a bypass of it.
+        On `blocked` the LIMS flags the runs that used the library, QC runs excepted, and opens a
+        `library_blocked` task when there are any; withdrawing does the same with `library_withdrawn`.
+        The worker does not open those two tasks itself.
       requestBody:
         required: true
         content:
@@ -325,6 +336,10 @@ paths:
         The worker creates runs with trigger `auto` and attempt 1 only. Manual launches and retries
         are created by people in the LIMS (session-only) in state queued; the worker launches any
         queued run on the next tick. Input libraries are fixed at creation and never change.
+
+        The LIMS recomputes the idempotency key and rejects a mismatch (400). Inputs must belong to
+        the participant and be `eligible`, or `confirmed` / `qc_running` for a workflow whose
+        trigger is on_confirmation (QC).
       requestBody:
         required: true
         content:
@@ -414,8 +429,9 @@ paths:
       operationId: updateRun
       summary: Update a run's state and launch details.
       description: |
-        queued -> running -> succeeded | failed; queued or running -> cancelled only after a person
-        requested it (cancel_requested). workflows_uri and results_uri may be set while queued only.
+        queued -> running -> succeeded | failed; queued -> failed for a launch that never started
+        (give a detail_code); queued or running -> cancelled only after a person requested it
+        (cancel_requested). workflows_uri and results_uri may be set while queued only.
         Final states are never changed. Inputs cannot be changed.
       requestBody:
         required: true
@@ -656,7 +672,7 @@ components:
     # ---- states: must match the build spec, Data model and states (tested) ----
     DeliveryState: {enum: [receiving, incomplete, awaiting_association, associated]}
     DeliveryFileState: {enum: [landed, verified, mismatch, unlisted, promoted]}
-    LibraryState: {enum: [proposed, confirmed, qc_running, eligible, blocked, withdrawn]}
+    LibraryState: {enum: [submitted, proposed, confirmed, qc_running, eligible, blocked, withdrawn]}
     RunState: {enum: [queued, running, succeeded, failed, cancelled]}
     TaskState: {enum: [open, closed]}
     TaskKind:
@@ -788,6 +804,9 @@ components:
           type: array
           minItems: 1
           items: {type: string, minLength: 1, maxLength: 1024}
+        library_id:
+          description: A submitted library these files belong to. Omit to propose a new library.
+          $ref: '#/components/schemas/LibraryId'
         lims_number: {oneOf: [{$ref: '#/components/schemas/LimsNumber'}, {type: 'null'}]}
         library_type: {oneOf: [{$ref: '#/components/schemas/LibraryType'}, {type: 'null'}]}
         output_id: {oneOf: [{$ref: '#/components/schemas/OutputId'}, {type: 'null'}]}
@@ -815,14 +834,29 @@ components:
 
     Library:
       type: object
-      required: [library_id, delivery_id, participant, lims_number, library_type, output_id, tag, state,
-                 state_changed_at, confirmed_by, confirmed_at, qc, identity, bypasses, file_count,
-                 association_disagreement]
+      description: |
+        Every library is a LIB record in the LIMS (decision W5): a tube made in-house, or a record of
+        one the facility made, derived from the tube handed over. Submitted libraries exist before
+        their data (decision W3).
+      required: [library_id, delivery_id, participant, lims_number, submitted_tube, made_by, facility, submission,
+                 submitted_at, library_type, output_id, tag, state, state_changed_at, confirmed_by, confirmed_at,
+                 qc, identity, bypasses, file_count, association_disagreement]
       properties:
         library_id: {$ref: '#/components/schemas/LibraryId'}
-        delivery_id: {$ref: '#/components/schemas/DeliveryId'}
+        delivery_id:
+          description: The delivery its data came in; null while submitted.
+          oneOf: [{$ref: '#/components/schemas/DeliveryId'}, {type: 'null'}]
         participant: {oneOf: [{$ref: '#/components/schemas/ParticipantId'}, {type: 'null'}]}
-        lims_number: {oneOf: [{$ref: '#/components/schemas/LimsNumber'}, {type: 'null'}]}
+        lims_number:
+          description: The library's own LIMS number (its LIB record); for a new proposal, the tube the worker found.
+          oneOf: [{$ref: '#/components/schemas/LimsNumber'}, {type: 'null'}]
+        submitted_tube:
+          description: The tube handed to the facility, the LIB tube itself when made in-house. Vendors usually name folders by it.
+          oneOf: [{$ref: '#/components/schemas/LimsNumber'}, {type: 'null'}]
+        made_by: {enum: [igi, facility, null]}
+        facility: {type: [string, 'null']}
+        submission: {type: [string, 'null']}
+        submitted_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
         library_type: {oneOf: [{$ref: '#/components/schemas/LibraryType'}, {type: 'null'}]}
         output_id: {oneOf: [{$ref: '#/components/schemas/OutputId'}, {type: 'null'}]}
         tag: {oneOf: [{$ref: '#/components/schemas/AssayTag'}, {type: 'null'}]}
@@ -837,7 +871,7 @@ components:
           items: {$ref: '#/components/schemas/Bypass'}
         file_count: {type: integer, minimum: 0}
         association_disagreement:
-          description: The tube's material is not among the library type's accepted_materials; confirmed with a reason.
+          description: "What the library was made from is not among the type's source_materials, or the tube's specimen disagrees with the type's tumor/normal role; confirmed with a reason."
           type: boolean
         flagged_runs:
           type: array

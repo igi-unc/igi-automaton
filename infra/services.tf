@@ -123,8 +123,9 @@ resource "google_sql_user" "lims" {
 locals {
   lims_url = try(local.env.lims.url, google_cloud_run_v2_service.lims.uri)
   lims_secret_env = {
-    LIMS_DATABASE_URL    = "lims_database_url"
-    LIMS_SECRET_KEY      = "lims_secret_key"
+    LIMS_DATABASE_URL = "lims_database_url"
+    LIMS_SECRET_KEY   = "lims_secret_key"
+    # The worker's token. The LIMS calls it its write token: the automation API (WP2) accepts nothing else.
     LIMS_API_WRITE_TOKEN = "lims_api_token"
   }
 }
@@ -153,10 +154,18 @@ resource "google_cloud_run_v2_service" "lims" {
       }
     }
     containers {
-      image = var.images.lims
+      image = local.images.lims
       env {
         name  = "LIMS_ATTACHMENT_BUCKET"
         value = google_storage_bucket.b["attachments"].name
+      }
+      dynamic "env" {
+        # Base of the links in Slack notices. Without it the LIMS uses the URL the worker called.
+        for_each = try(local.env.lims.url, null) == null ? {} : { LIMS_PUBLIC_URL = local.env.lims.url }
+        content {
+          name  = env.key
+          value = env.value
+        }
       }
       dynamic "env" {
         for_each = local.least ? local.lims_secret_env : {}
@@ -209,7 +218,7 @@ resource "google_cloud_run_v2_service" "worker" {
       }
     }
     containers {
-      image = var.images.worker
+      image = local.images.worker
       dynamic "volume_mounts" {
         for_each = local.least ? [1] : []
         content {
@@ -281,4 +290,59 @@ resource "google_cloud_run_v2_service_iam_member" "worker_invoker" {
   location = local.region
   role     = "roles/run.invoker"
   member   = "serviceAccount:${local.identity["invoker"]}"
+}
+
+# One-off LIMS administration in the LIMS image and environment (the database is reachable only
+# from IGI's VPC). Each execution passes its own command, e.g.
+#   gcloud run jobs execute <prefix>-lims-admin --region <region> --wait \
+#     --args=flask,--app,app,create-user,<username>,--name,<Name>,--initials,<XX>,--role,admin,--password,<temporary>
+# The default command only brings the schema up to date.
+resource "google_cloud_run_v2_job" "lims_admin" {
+  name                = "${local.prefix}-lims-admin"
+  location            = local.region
+  deletion_protection = local.is_prod
+
+  template {
+    task_count = 1
+    template {
+      service_account = local.identity["lims"]
+      max_retries     = 0
+      timeout         = "600s"
+      vpc_access {
+        egress = "PRIVATE_RANGES_ONLY"
+        network_interfaces {
+          network    = google_compute_network.igi.id
+          subnetwork = google_compute_subnetwork.igi.id
+        }
+      }
+      containers {
+        image = local.images.lims
+        args  = ["flask", "--app", "app", "init-db"]
+        env {
+          name  = "LIMS_ATTACHMENT_BUCKET"
+          value = google_storage_bucket.b["attachments"].name
+        }
+        dynamic "env" {
+          for_each = local.least ? local.lims_secret_env : {}
+          content {
+            name = env.key
+            value_source {
+              secret_key_ref {
+                secret  = google_secret_manager_secret.s[env.value].secret_id
+                version = "latest"
+              }
+            }
+          }
+        }
+        dynamic "env" {
+          for_each = local.least ? {} : local.lims_secret_env
+          content {
+            name  = env.key
+            value = local.generated[env.value]
+          }
+        }
+      }
+    }
+  }
+  depends_on = [google_secret_manager_secret_iam_member.access, google_secret_manager_secret_version.generated]
 }

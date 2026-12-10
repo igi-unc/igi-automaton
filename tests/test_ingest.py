@@ -270,6 +270,22 @@ def test_proposals_match_submitted_libraries(world):
         assert len(new) == 1 and new[0]["lims_number"] is None and len(new[0]["files"]) == 2
 
 
+def test_platforms_are_library_type_platforms():
+    from igi_automaton import contracts
+    from igi_automaton.worker.ingest import PLATFORM_OF_KIND
+    known = {t["platform"] for t in contracts.library_types()}
+    assert set().union(*PLATFORM_OF_KIND.values()) <= known
+    types = {t["code"]: t for t in contracts.library_types()}
+    libs = [{"library_id": 1, "state": "submitted", "delivery_id": None, "output_id": "SQ00001", "submitted_tube": "000066",
+             "lims_number": "000090", "library_type": "ad-ont-wgs-tumor"},
+            {"library_id": 2, "state": "submitted", "delivery_id": None, "output_id": "SQ00002", "submitted_tube": "000066",
+             "lims_number": "000091", "library_type": "ad-hifi-wgs-tumor"}]
+    [p] = propose([{"incoming_path": "D/000066/run1_pass.fastq.gz"}], libs, types)
+    assert p["library_id"] == 1 and p["evidence"] == "lims_number"      # one FASTQ from that tube: the ONT library
+    [p] = propose([{"incoming_path": "D/000066/m84001_hifi_reads.bam"}], libs, types)
+    assert "library_id" not in p and p["lims_number"] == "000066"       # a BAM could be either: a person decides
+
+
 def test_stem_and_kind():
     assert stem("a/SQ00001_S1_L001_R1_001.fastq.gz") == stem("a/SQ00001_S1_L001_R2_001.fastq.gz") == "a/SQ00001"
     assert stem("x_1.fq.gz") == stem("x_2.fq.gz") == "x"

@@ -30,7 +30,8 @@ READS = re.compile(r"\.(fastq|fq)(\.(gz|bz2|zst))?$|\.(bam|cram|pod5|fast5)$", r
 OUTPUT_ID = re.compile(r"(?<![A-Za-z0-9])SQ\d{5}(?!\d)")
 LIMS_NUMBER = re.compile(r"(?<![0-9])\d{6}(?![0-9])")
 DELIVERY_ROLES = ["subscribers_deliveries", "admins"]
-PLATFORM_OF_KIND = {"paired_fastq": {"ILM", "10X"}, "fastq": {"ONT", "ILM"}, "bam": {"PAC", "ONT"},
+# Library-type platforms (contracts/library_types.yaml) each kind of reads file can come from.
+PLATFORM_OF_KIND = {"paired_fastq": {"ILM"}, "fastq": {"ONT", "ILM"}, "bam": {"PCB", "ONT"},
                     "cram": {"ILM"}, "signal": {"ONT"}}
 
 

@@ -433,6 +433,9 @@ paths:
         (give a detail_code); queued or running -> cancelled only after a person requested it
         (cancel_requested). workflows_uri and results_uri may be set while queued only.
         Final states are never changed. Inputs cannot be changed.
+        progress is the runner's latest task count and message (run_status detail), sent while the run
+        is running and with its move to succeeded or failed; the LIMS stamps progress.updated. It is for
+        the LIMS pages only and never reaches Slack.
       requestBody:
         required: true
         content:
@@ -927,7 +930,7 @@ components:
       type: object
       required: [run_id, workflow, version, runner, participant, attempt, input_library_ids, idempotency_key,
                  trigger, state, batch_job_id, workflows_uri, results_uri, supersedes, bypass_ids,
-                 cancel_requested, flagged, created_at, started, ended, detail_code]
+                 cancel_requested, flagged, created_at, started, ended, detail_code, progress]
       properties:
         run_id: {$ref: '#/components/schemas/RunId'}
         workflow: {$ref: '#/components/schemas/WorkflowName'}
@@ -956,6 +959,28 @@ components:
         started: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
         ended: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
         detail_code: {type: [string, 'null'], pattern: '^[a-z][a-z0-9_]{1,63}$'}
+        progress: {oneOf: [{$ref: '#/components/schemas/RunProgress'}, {type: 'null'}]}
+
+    RunProgress:
+      description: The runner's last reported task count and message, and when the LIMS recorded it.
+      type: object
+      required: [tasks_completed, tasks_total, tasks_cached, message, updated]
+      properties:
+        tasks_completed: {type: integer, minimum: 0}
+        tasks_total: {type: [integer, 'null'], minimum: 0}
+        tasks_cached: {type: integer, minimum: 0}
+        message: {type: [string, 'null'], maxLength: 500}
+        updated: {$ref: '#/components/schemas/Timestamp'}
+
+    RunProgressPatch:
+      type: object
+      additionalProperties: false
+      required: [tasks_completed]
+      properties:
+        tasks_completed: {type: integer, minimum: 0}
+        tasks_total: {type: integer, minimum: 0, description: Omit while the engine does not know it yet.}
+        tasks_cached: {type: integer, minimum: 0}
+        message: {type: string, maxLength: 500}
 
     RunPatch:
       type: object
@@ -969,6 +994,7 @@ components:
         started: {$ref: '#/components/schemas/Timestamp'}
         ended: {$ref: '#/components/schemas/Timestamp'}
         detail_code: {type: string, pattern: '^[a-z][a-z0-9_]{1,63}$'}
+        progress: {$ref: '#/components/schemas/RunProgressPatch'}
 
     TaskCreate:
       type: object

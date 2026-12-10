@@ -45,6 +45,9 @@ SETUP_ATTEMPTS = 3
 # no line when a task ends, so finished tasks are counted from the run's trace file (RAFT passes -with-trace).
 PROCESS_LINE = re.compile(r"^\[[0-9a-f]{2}/[0-9a-f]{6}\] Submitted process > ")
 STORED_LINE = re.compile(r"^\[skipping\] Stored process > ")
+# RAFT 1.5.3 copies outputs back from the project bucket only when Nextflow exited 0 (workflow.py run_workflow),
+# and says so; a resumed session (NXF_IGNORE_RESUME_HISTORY) leaves no history line, so this is the verdict then.
+RAFT_SYNC_LINE = re.compile(r"^\w+ local sync scan complete: ")
 ERROR_LINE = re.compile(r"error|exception|failed|not found", re.I)
 END_LINE = re.compile(r"^\[(SUCCESS|FAILED)\] completed=(\d+) failed=(\d+) cached=(\d+)")
 
@@ -209,6 +212,8 @@ def watch(proc, status: Status, deadline: float, silence_minutes: float, clock=t
                 out["started_engine"] = True
                 out["submitted"] += 1
                 status.set("running", message=line.split("> ", 1)[-1][:200])
+            elif RAFT_SYNC_LINE.match(line):
+                out["nextflow_ok"] = True
             elif STORED_LINE.match(line):
                 out["started_engine"] = True
                 out["stored"] += 1
@@ -412,7 +417,8 @@ def _run(spec, wf, env, gcs, status, run_dir, popen, home) -> int:
     seen = watch(proc, status, deadline, SETUP_SILENCE_MINUTES, trace_dir=proj / "logs")
     save_session(gcs, session_uri, home)
     session = last_session_status(home)
-    ok = proc.wait() == 0 and seen["result"] in (None, "SUCCESS") and session == "OK"
+    ok = proc.wait() == 0 and seen["result"] in (None, "SUCCESS") and (
+        session == "OK" or (session is None and seen.get("nextflow_ok")))
     if proc.wait() == 0 and seen["result"] is None and session != "OK":
         log.warning("RAFT exited 0 but the last Nextflow session is %s", session)
     if not ok:

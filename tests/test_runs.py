@@ -111,8 +111,9 @@ def runner_world(tmp_path, lines, code=0, publish=True, trace=("COMPLETED",) * 2
                [f"{i}\tab/12345{i}\tj{i}\tt{i}\t{st}\t0" for i, st in enumerate(trace)]
         (logs / "trace-20261210.txt").write_text("\n".join(rows) + "\n")
         (logs / ".nextflow").mkdir(exist_ok=True)                     # Nextflow's verdict on the session
-        (logs / ".nextflow" / "history").write_text(
-            f"2026-12-10 22:30:00\t28m\tfestering_boyd\t{session}\t0b7fd73b56\t9f8e7d6c-aaaa-bbbb-cccc-ddddeeeeffff\tnextflow run main.nf\n")
+        if session is not None:
+            (logs / ".nextflow" / "history").write_text(
+                f"2026-12-10 22:30:00\t28m\tfestering_boyd\t{session}\t0b7fd73b56\t9f8e7d6c-aaaa-bbbb-cccc-ddddeeeeffff\tnextflow run main.nf\n")
         return FakeProc(lines, code, write_outputs)
     env = {"IGI_GCP_PROJECT": "example-project", "IGI_GCP_REGION": "us-east1", "IGI_REFS_URI": f"gs://{REFS}/raft",
            "IGI_RUNNER_IMAGE": IMAGE, "IGI_BATCH_SUBNETWORK": "projects/example-project/regions/us-east1/subnetworks/igi"}
@@ -203,6 +204,17 @@ def test_runner_resumes_the_last_session_and_fixes_batch_python(tmp_path, monkey
     assert not (tmp_path / "projects" / "igi-p105-qc" / "logs" / ".nextflow" / "history").read_text().count(old)
     assert penv["CLOUDSDK_PYTHON"] != "/nonexistent/python3"
     assert gcs.read_text(sess).strip() == "9f8e7d6c-aaaa-bbbb-cccc-ddddeeeeffff"     # this run's session, for the next
+
+
+def test_runner_judges_a_resumed_session_by_raft_copy_back(tmp_path, monkeypatch):
+    """A session resumed by id writes no history line; RAFT's copy-back (only after Nextflow exits 0) decides."""
+    monkeypatch.setattr(runner_raft.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": ""})())
+    for lines, want in ((OK_LINES + ["qc local sync scan complete: 1/10 file(s) selected from gs://x/outputs/qc."], 0),
+                        (OK_LINES, 1)):
+        home = tmp_path / str(want)
+        home.mkdir()
+        gcs, s, spec_uri, popen, env, calls = runner_world(home, lines, session=None)
+        assert runner_raft.run(spec_uri, gcs=gcs, env=env, popen=popen, home=home) == want
 
 
 def test_runner_without_a_saved_session_lets_raft_resume(tmp_path, monkeypatch):

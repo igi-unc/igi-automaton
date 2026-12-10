@@ -142,6 +142,15 @@ def test_runner_publishes_outputs_and_status(tmp_path, monkeypatch):
     assert versions["engine"]["version"] == "26.04.6" and versions["runner_image"] == IMAGE
 
 
+def test_runner_accepts_raft_completion_without_a_nextflow_summary(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner_raft.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": ""})())
+    lines = ["[-        ] manifest_to_qc:qc_report -", "[SUCCESS-less]", "Workflow completed!"]
+    gcs, s, spec_uri, popen, env, calls = runner_world(tmp_path, lines)
+    gcs.objects[f"{s['workflows_uri']}projects/igi-p105-qc/outputs/qc/qc_report/qc_samples.tsv"] = b"x"
+    assert runner_raft.run(spec_uri, gcs=gcs, env=env, popen=popen, home=tmp_path) == 0
+    assert gcs.read_json(s["results_uri"] + "_run/status.json")["state"] == "succeeded"
+
+
 def test_runner_reports_an_engine_failure(tmp_path):
     lines = ["[PROCESS ab/123456] manifest_to_qc:somalier_relate (qc/cohort)",
              "[ERROR] manifest_to_qc:somalier_relate (qc/cohort)", "[FAILED] completed=20 failed=1 cached=1"]

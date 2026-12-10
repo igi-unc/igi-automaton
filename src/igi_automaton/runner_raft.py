@@ -41,6 +41,7 @@ HEARTBEAT_SECONDS = 60
 SETUP_SILENCE_MINUTES = 20      # RAFT can hang on a dead gitlab.com connection before Nextflow starts
 SETUP_ATTEMPTS = 3
 PROCESS_LINE = re.compile(r"^\[PROCESS [0-9a-f]{2}/[0-9a-f]{6}\]")
+RAFT_DONE = "Workflow completed!"           # RAFT's own line after Nextflow exits 0
 END_LINE = re.compile(r"^\[(SUCCESS|FAILED)\] completed=(\d+) failed=(\d+) cached=(\d+)")
 
 
@@ -149,6 +150,8 @@ def watch(proc, status: Status, deadline: float, silence_minutes: float, clock=t
                 out["started_engine"] = True
                 out["completed"] += 1          # submissions; the end line gives the true counts
                 status.set("running", tasks_completed=out["completed"], message=line[:200])
+            if line.strip() == RAFT_DONE and out["result"] is None:
+                out["raft_done"] = True
             m = END_LINE.match(line)
             if m:
                 out.update(result=m.group(1), completed=int(m.group(2)), failed=int(m.group(3)), cached=int(m.group(4)))
@@ -249,7 +252,9 @@ def _run(spec, wf, env, gcs, status, run_dir, popen, home) -> int:
     manifest = home / "igi.manifest"
     manifest.write_text(raft_manifest.build(spec))
     names = raft_manifest.run_names(spec["libraries"])
-    penv = {**env, "HOME": str(home), "NXF_HOME": str(home / ".nextflow"), "PYTHONUNBUFFERED": "1",
+    # NXF_ANSI_LOG=false: Nextflow's plain log ([PROCESS ..] lines, a [SUCCESS]/[FAILED] summary), which watch()
+    # reads; in a container without a terminal Nextflow 26 otherwise draws its live table.
+    penv = {**env, "HOME": str(home), "NXF_HOME": str(home / ".nextflow"), "PYTHONUNBUFFERED": "1", "NXF_ANSI_LOG": "false",
             "NXF_CLOUDCACHE_PATH": join(spec["workflows_uri"], "nextflow-cache")}
     if not (home / ".raft.cfg").exists():
         subprocess.run(["raft", "setup", "-d"], cwd=home, env=penv, check=True, timeout=1800,
@@ -268,7 +273,8 @@ def _run(spec, wf, env, gcs, status, run_dir, popen, home) -> int:
         if seen["result"] != "silent":
             break
         log.warning("RAFT printed nothing for %d minutes before Nextflow started; retrying", SETUP_SILENCE_MINUTES)
-    if seen["result"] != "SUCCESS" or proc.wait() != 0:
+    ok = proc.wait() == 0 and (seen["result"] == "SUCCESS" or (seen["result"] is None and seen.get("raft_done")))
+    if not ok:
         code = {"timeout": "run_timeout", "silent": "setup_stalled"}.get(seen["result"], "engine_failed")
         status.set("failed", code=code, message=seen["last"] or "RAFT exited without a result")
         return 1

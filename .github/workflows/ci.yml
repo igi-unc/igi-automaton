@@ -26,7 +26,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install
-        run: python -m pip install -e ".[dev]"
+        run: python -m pip install -e ".[dev,worker]"
 
       - name: Contract tests (schemas validate their examples)
         run: python -m pytest

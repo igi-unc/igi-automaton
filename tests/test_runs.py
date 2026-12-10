@@ -64,7 +64,7 @@ class FakeProc:
 
     def _gen(self):
         for l in self._lines:
-            if l.startswith("[SUCCESS]") and self.on_end:
+            if l == "Workflow completed!" and self.on_end:
                 self.on_end()
             yield l + "\n"
         self.returncode = self._code
@@ -80,7 +80,7 @@ class FakeProc:
         self.returncode = -9
 
 
-def runner_world(tmp_path, lines, code=0, publish=True):
+def runner_world(tmp_path, lines, code=0, publish=True, trace=("COMPLETED",) * 2 + ("CACHED",) * 17):
     gcs = FakeGcs()
     s = spec()
     for f in s["libraries"][0]["files"]:
@@ -100,22 +100,32 @@ def runner_world(tmp_path, lines, code=0, publish=True):
     calls = []
 
     def popen(cmd, **kw):
-        calls.append(cmd)
+        calls.append((cmd, kw.get("env")))
+        logs = tmp_path / "projects" / "igi-p105-qc" / "logs"       # the trace RAFT's -with-trace leaves
+        logs.mkdir(parents=True, exist_ok=True)
+        rows = ["task_id\thash\tnative_id\tname\tstatus\texit"] + \
+               [f"{i}\tab/12345{i}\tj{i}\tt{i}\t{st}\t0" for i, st in enumerate(trace)]
+        (logs / "trace-20261210.txt").write_text("\n".join(rows) + "\n")
         return FakeProc(lines, code, write_outputs)
     env = {"IGI_GCP_PROJECT": "example-project", "IGI_GCP_REGION": "us-east1", "IGI_REFS_URI": f"gs://{REFS}/raft",
            "IGI_RUNNER_IMAGE": IMAGE, "IGI_BATCH_SUBNETWORK": "projects/example-project/regions/us-east1/subnetworks/igi"}
     return gcs, s, spec_uri, popen, env, calls
 
 
-OK_LINES = ["RAFT v1.5.3", "[PROCESS ab/123456] manifest_to_qc:qc_resolve_inputs (1)",
-            "[PROCESS cd/654321] manifest_to_qc:qc_report (1)", "[SUCCESS] completed=2 failed=0 cached=19"]
+# what RAFT prints with NXF_ANSI_LOG=false (seen on Batch, 2026-12-10)
+OK_LINES = ["RAFT v1.5.3", "N E X T F L O W  ~  version 26.04.6",
+            "[skipping] Stored process > manifest_to_qc:qc_tenx_whitelists",
+            "[skipping] Stored process > manifest_to_qc:minimap2_index",
+            "[29/745eef] Submitted process > manifest_to_qc:qc_resolve_inputs (1)",
+            "[dc/4bc580] Submitted process > manifest_to_qc:qc_report (1)", "Workflow completed!"]
 
 
 def test_runner_publishes_outputs_and_status(tmp_path, monkeypatch):
     monkeypatch.setattr(runner_raft.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": "version 26.04.6"})())
     gcs, s, spec_uri, popen, env, calls = runner_world(tmp_path, OK_LINES)
     assert runner_raft.run(spec_uri, gcs=gcs, env=env, popen=popen, home=tmp_path) == 0
-    cmd = calls[0]
+    cmd, penv = calls[0]
+    assert penv["NXF_ANSI_LOG"] == "false"
     assert cmd[:5] == ["raft", "run", "-p", "igi-p105-qc", "-w"] and "--fastqs-bucket" in cmd and "-i" in cmd
     assert cmd[cmd.index("--fastqs-bucket") + 1] == f"gs://{WF}/raft/qc/P105/fastqs"
     assert "igi-run=r-000001" in cmd and "igi-participant=p105" in cmd
@@ -144,7 +154,7 @@ def test_runner_publishes_outputs_and_status(tmp_path, monkeypatch):
 
 def test_runner_accepts_raft_completion_without_a_nextflow_summary(tmp_path, monkeypatch):
     monkeypatch.setattr(runner_raft.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": ""})())
-    lines = ["[-        ] manifest_to_qc:qc_report -", "[SUCCESS-less]", "Workflow completed!"]
+    lines = ["[-        ] manifest_to_qc:qc_report -", "Workflow completed!"]
     gcs, s, spec_uri, popen, env, calls = runner_world(tmp_path, lines)
     gcs.objects[f"{s['workflows_uri']}projects/igi-p105-qc/outputs/qc/qc_report/qc_samples.tsv"] = b"x"
     assert runner_raft.run(spec_uri, gcs=gcs, env=env, popen=popen, home=tmp_path) == 0
@@ -152,15 +162,34 @@ def test_runner_accepts_raft_completion_without_a_nextflow_summary(tmp_path, mon
 
 
 def test_runner_reports_an_engine_failure(tmp_path):
-    lines = ["[PROCESS ab/123456] manifest_to_qc:somalier_relate (qc/cohort)",
-             "[ERROR] manifest_to_qc:somalier_relate (qc/cohort)", "[FAILED] completed=20 failed=1 cached=1"]
-    gcs, s, spec_uri, popen, env, _ = runner_world(tmp_path, lines, code=0)
+    lines = ["[ab/123456] Submitted process > manifest_to_qc:somalier_relate (qc/cohort)",
+             "ERROR ~ Error executing process > 'manifest_to_qc:somalier_relate (qc/cohort)'", "",
+             "Caused by:", "  Process `manifest_to_qc:somalier_relate (qc/cohort)` terminated with an error exit status (1)",
+             "", "-- Check '.nextflow.log' file for details"]
+    gcs, s, spec_uri, popen, env, _ = runner_world(tmp_path, lines, code=1, trace=("COMPLETED",) * 19 + ("FAILED",))
     assert runner_raft.run(spec_uri, gcs=gcs, env=env, popen=popen, home=tmp_path) == 1
     status = gcs.read_json(s["results_uri"] + "_run/status.json")
     contracts.validate("run_status", status)
     assert status["state"] == "failed" and status["detail"]["code"] == "engine_failed"
-    assert "FAILED" in status["detail"]["message"]
+    assert "terminated with an error exit status" in status["detail"]["message"]
+    assert status["detail"]["tasks_completed"] == 19
     assert gcs.read_json(s["results_uri"] + "_run/outputs.json") is None
+
+
+def test_runner_keeps_nextflow_history_and_fixes_batch_python(tmp_path, monkeypatch):
+    """A fresh VM has no .nextflow/history, so -resume would resume nothing: it is kept in the bucket. Batch sets
+    CLOUDSDK_PYTHON=/usr/bin/python3, which this image lacks."""
+    monkeypatch.setattr(runner_raft.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": ""})())
+    gcs, s, spec_uri, popen, env, calls = runner_world(tmp_path, OK_LINES)
+    hist = f"{s['workflows_uri']}nextflow-history/"
+    gcs.write_text(hist + ".nextflow/history", "2026-12-10 21:26:05\t28m\tfestering_boyd\tOK\tabc\tsess-1\tnextflow run\n")
+    env["CLOUDSDK_PYTHON"] = "/nonexistent/python3"
+    assert runner_raft.run(spec_uri, gcs=gcs, env=env, popen=popen, home=tmp_path) == 0
+    assert "sess-1" in (tmp_path / ".nextflow" / "history").read_text()          # restored before RAFT ran
+    assert calls[0][1]["CLOUDSDK_PYTHON"] != "/nonexistent/python3"
+    (tmp_path / ".nextflow" / "history").write_text("new session sess-2\n")
+    runner_raft.save_history(gcs, hist, tmp_path)
+    assert gcs.read_text(hist + ".nextflow/history") == "new session sess-2\n"
 
 
 def test_runner_refuses_a_read_whose_md5_differs(tmp_path):

@@ -24,6 +24,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -40,7 +41,11 @@ RAFT_VERSION = "1.5.3"
 HEARTBEAT_SECONDS = 60
 SETUP_SILENCE_MINUTES = 20      # RAFT can hang on a dead gitlab.com connection before Nextflow starts
 SETUP_ATTEMPTS = 3
-PROCESS_LINE = re.compile(r"^\[PROCESS [0-9a-f]{2}/[0-9a-f]{6}\]")
+# Nextflow's plain log (NXF_ANSI_LOG=false): one line per submitted task, one per storeDir task skipped. It has
+# no line when a task ends, so finished tasks are counted from the run's trace file (RAFT passes -with-trace).
+PROCESS_LINE = re.compile(r"^\[[0-9a-f]{2}/[0-9a-f]{6}\] Submitted process > ")
+STORED_LINE = re.compile(r"^\[skipping\] Stored process > ")
+ERROR_LINE = re.compile(r"error|exception|failed|not found", re.I)
 RAFT_DONE = "Workflow completed!"           # RAFT's own line after Nextflow exits 0
 END_LINE = re.compile(r"^\[(SUCCESS|FAILED)\] completed=(\d+) failed=(\d+) cached=(\d+)")
 
@@ -126,10 +131,52 @@ def raft_command(spec: dict, wf: dict, env: dict, manifest: Path, fastqs_uri: st
     return cmd
 
 
-def watch(proc, status: Status, deadline: float, silence_minutes: float, clock=time.monotonic) -> dict:
+def trace_counts(trace_dir: Path | None) -> dict | None:
+    """Finished tasks from the newest Nextflow trace under trace_dir: {completed, cached, failed}, or None."""
+    if trace_dir is None:
+        return None
+    traces = sorted(trace_dir.glob("trace*.txt"), key=lambda p: p.stat().st_mtime) if trace_dir.is_dir() else []
+    if not traces:
+        return None
+    n = {"completed": 0, "cached": 0, "failed": 0}
+    with open(traces[-1], encoding="utf8", errors="replace") as fh:
+        header = fh.readline().rstrip("\n").split("\t")
+        if "status" not in header:
+            return None
+        col = header.index("status")
+        for row in fh:
+            f = row.rstrip("\n").split("\t")
+            st = f[col] if len(f) > col else ""
+            key = {"COMPLETED": "completed", "CACHED": "cached", "FAILED": "failed", "ABORTED": "failed"}.get(st)
+            if key:
+                n[key] += 1
+    return n
+
+
+def failure_message(tail: list[str]) -> str:
+    """The most telling of the last lines RAFT printed: an error line if there is one."""
+    for line in reversed(tail):
+        if ERROR_LINE.search(line) and not line.startswith("Task task/"):
+            return line.strip()[:300]
+    return (tail[-1].strip()[:300] if tail else "") or "RAFT exited without a result"
+
+
+def watch(proc, status: Status, deadline: float, silence_minutes: float, clock=time.monotonic,
+          trace_dir: Path | None = None) -> dict:
     """Read RAFT's output; count tasks for the status file. Returns {result, completed, failed, cached,
-    started_engine, last}: result is SUCCESS, FAILED, silent (no output before Nextflow started) or timeout."""
-    out = {"result": None, "completed": 0, "failed": 0, "cached": 0, "started_engine": False, "last": ""}
+    started_engine, last, tail}: result is SUCCESS, FAILED, silent (no output before Nextflow started) or timeout."""
+    out = {"result": None, "completed": 0, "failed": 0, "cached": 0, "submitted": 0, "stored": 0,
+           "started_engine": False, "last": "", "tail": []}
+    next_trace = [0.0]
+
+    def from_trace(force=False):
+        if not force and clock() < next_trace[0]:
+            return
+        next_trace[0] = clock() + 15
+        n = trace_counts(trace_dir)
+        if n:
+            out.update(completed=n["completed"], failed=n["failed"], cached=n["cached"] + out["stored"])
+            status.set(tasks_completed=out["completed"] + out["cached"], tasks_cached=out["cached"])
     last_line = [clock()]
     lines: list[str] = []
 
@@ -145,18 +192,27 @@ def watch(proc, status: Status, deadline: float, silence_minutes: float, clock=t
             line = lines[seen]
             seen += 1
             sys.stdout.write(line + "\n")
-            out["last"] = line[-300:]
+            if line.strip():
+                out["last"] = line[-300:]
+                out["tail"] = (out["tail"] + [line])[-40:]
             if PROCESS_LINE.match(line):
                 out["started_engine"] = True
-                out["completed"] += 1          # submissions; the end line gives the true counts
-                status.set("running", tasks_completed=out["completed"], message=line[:200])
+                out["submitted"] += 1
+                status.set("running", message=line.split("> ", 1)[-1][:200])
+            elif STORED_LINE.match(line):
+                out["started_engine"] = True
+                out["stored"] += 1
+                out["cached"] += 1
             if line.strip() == RAFT_DONE and out["result"] is None:
                 out["raft_done"] = True
             m = END_LINE.match(line)
             if m:
                 out.update(result=m.group(1), completed=int(m.group(2)), failed=int(m.group(3)), cached=int(m.group(4)))
                 status.set(tasks_completed=out["completed"] + out["cached"], tasks_cached=out["cached"])
+        if out["started_engine"]:
+            from_trace()
         if proc.poll() is not None and not t.is_alive() and seen >= len(lines):
+            from_trace(force=True)
             return out
         if clock() > deadline:
             out["result"] = "timeout"
@@ -202,6 +258,33 @@ def versions(spec: dict, wf: dict, env: dict, nextflow_version: str) -> dict:
             "images": [], "references": [{"name": "raft-references", "version": "staged",
                                          "uri": env["IGI_REFS_URI"].rstrip("/") + "/"}]}
     return body
+
+
+def _histories(home: Path) -> list[Path]:
+    """Nextflow's session history in each launch folder RAFT may use; -resume needs it to name the last session."""
+    found = []
+    for pattern in (".nextflow/history", "projects/*/.nextflow/history", "projects/*/*/.nextflow/history"):
+        found += [p for p in home.glob(pattern) if p.is_file()]
+    return found
+
+
+def save_history(gcs, history_uri: str, home: Path) -> None:
+    """Keep the history files next to the cloud cache, so the next run (on a fresh VM) resumes this one."""
+    for p in _histories(home):
+        try:
+            gcs.write_text(history_uri + p.relative_to(home).as_posix(), p.read_text(encoding="utf8"))
+        except Exception:
+            log.warning("could not save %s", p, exc_info=True)
+
+
+def restore_history(gcs, history_uri: str, home: Path) -> None:
+    for obj in gcs.list(history_uri):
+        rel = obj.uri[len(history_uri):]
+        if not rel.endswith(".nextflow/history") or ".." in rel.split("/"):
+            continue
+        dst = home / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(gcs.read_text(obj.uri) or "", encoding="utf8")
 
 
 def run(spec_uri: str, gcs=None, env: dict | None = None, popen=subprocess.Popen, home: Path | None = None) -> int:
@@ -256,6 +339,12 @@ def _run(spec, wf, env, gcs, status, run_dir, popen, home) -> int:
     # reads; in a container without a terminal Nextflow 26 otherwise draws its live table.
     penv = {**env, "HOME": str(home), "NXF_HOME": str(home / ".nextflow"), "PYTHONUNBUFFERED": "1", "NXF_ANSI_LOG": "false",
             "NXF_CLOUDCACHE_PATH": join(spec["workflows_uri"], "nextflow-cache")}
+    # Google Batch sets CLOUDSDK_PYTHON=/usr/bin/python3 in every container; this image's Python is elsewhere,
+    # and RAFT's gsutil copies fail on it.
+    if penv.get("CLOUDSDK_PYTHON") and not Path(penv["CLOUDSDK_PYTHON"]).exists():
+        penv["CLOUDSDK_PYTHON"] = shutil.which("python3", path=penv.get("PATH")) or sys.executable
+    history_uri = join(spec["workflows_uri"], "nextflow-history") + "/"
+    restore_history(gcs, history_uri, home)
     if not (home / ".raft.cfg").exists():
         subprocess.run(["raft", "setup", "-d"], cwd=home, env=penv, check=True, timeout=1800,
                        stdout=sys.stdout, stderr=subprocess.STDOUT)
@@ -269,14 +358,16 @@ def _run(spec, wf, env, gcs, status, run_dir, popen, home) -> int:
             subprocess.run(["rm", "-rf", str(proj)], check=False)
         status.set("running", phase="engine", message=f"RAFT setup (attempt {attempt})")
         proc = popen(cmd, cwd=home, env=penv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
-        seen = watch(proc, status, deadline, SETUP_SILENCE_MINUTES)
+        seen = watch(proc, status, deadline, SETUP_SILENCE_MINUTES, trace_dir=proj / "logs")
         if seen["result"] != "silent":
             break
         log.warning("RAFT printed nothing for %d minutes before Nextflow started; retrying", SETUP_SILENCE_MINUTES)
+    save_history(gcs, history_uri, home)
     ok = proc.wait() == 0 and (seen["result"] == "SUCCESS" or (seen["result"] is None and seen.get("raft_done")))
     if not ok:
         code = {"timeout": "run_timeout", "silent": "setup_stalled"}.get(seen["result"], "engine_failed")
-        status.set("failed", code=code, message=seen["last"] or "RAFT exited without a result")
+        status.set("failed", code=code, message=failure_message(seen["tail"]),
+                   tasks_completed=seen["completed"] + seen["cached"], tasks_cached=seen["cached"])
         return 1
     # 4. publish
     status.set("running", phase="summarizing", message="copying results")

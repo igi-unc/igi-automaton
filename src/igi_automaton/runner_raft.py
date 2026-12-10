@@ -312,13 +312,17 @@ def save_session(gcs, session_uri: str, home: Path) -> None:
             log.warning("could not save the Nextflow session id", exc_info=True)
 
 
-def resume_args(gcs, session_uri: str) -> list[str]:
+def resume_args(gcs, session_uri: str, run_id: str = "r-000000", clock=time.time) -> list[str]:
     """RAFT's own -resume needs .nextflow/history in the project folder, which a fresh VM lacks, and restoring it
     there makes RAFT refuse to set the project up ('existing project'). So name the session instead:
     -resume <id> with NXF_IGNORE_RESUME_HISTORY=true, which Nextflow allows for a cloud cache."""
     sid = (gcs.read_text(session_uri) or "").strip()
-    # '=' form: argparse takes a separate value that starts with '-' for an option ("expected one argument")
-    return ["--no-resume", f"--nf-params=-resume {sid}"] if SESSION_ID.match(sid) else []
+    # '=' form: argparse takes a separate value that starts with '-' for an option ("expected one argument").
+    # Without the history file Nextflow cannot make up a run name, so one is given ("Missing workflow run name").
+    if not SESSION_ID.match(sid):
+        return []
+    name = re.sub(r"[^a-z0-9]+", "-", f"igi-{run_id}-{int(clock())}".lower())
+    return ["--no-resume", f"--nf-params=-resume {sid} -name {name}"]
 
 
 def run(spec_uri: str, gcs=None, env: dict | None = None, popen=subprocess.Popen, home: Path | None = None) -> int:
@@ -378,7 +382,7 @@ def _run(spec, wf, env, gcs, status, run_dir, popen, home) -> int:
     if penv.get("CLOUDSDK_PYTHON") and not Path(penv["CLOUDSDK_PYTHON"]).exists():
         penv["CLOUDSDK_PYTHON"] = shutil.which("python3", path=penv.get("PATH")) or sys.executable
     session_uri = join(spec["workflows_uri"], "nextflow-session")
-    resume = resume_args(gcs, session_uri)
+    resume = resume_args(gcs, session_uri, spec["run_id"])
     if resume:
         penv["NXF_IGNORE_RESUME_HISTORY"] = "true"
     if not (home / ".raft.cfg").exists():

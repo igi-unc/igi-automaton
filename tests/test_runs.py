@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -198,7 +199,7 @@ def test_runner_resumes_the_last_session_and_fixes_batch_python(tmp_path, monkey
     assert runner_raft.run(spec_uri, gcs=gcs, env=env, popen=popen, home=tmp_path) == 0
     assert len(calls) == 2
     cmd, penv = calls[-1]
-    assert cmd[-2:] == ["--no-resume", f"--nf-params=-resume {old}"] and penv["NXF_IGNORE_RESUME_HISTORY"] == "true"
+    assert cmd[-2] == "--no-resume" and re.fullmatch(rf"--nf-params=-resume {old} -name igi-r-000001-\d+", cmd[-1]) and penv["NXF_IGNORE_RESUME_HISTORY"] == "true"
     assert not (tmp_path / "projects" / "igi-p105-qc" / "logs" / ".nextflow" / "history").read_text().count(old)
     assert penv["CLOUDSDK_PYTHON"] != "/nonexistent/python3"
     assert gcs.read_text(sess).strip() == "9f8e7d6c-aaaa-bbbb-cccc-ddddeeeeffff"     # this run's session, for the next

@@ -317,7 +317,8 @@ def resume_args(gcs, session_uri: str) -> list[str]:
     there makes RAFT refuse to set the project up ('existing project'). So name the session instead:
     -resume <id> with NXF_IGNORE_RESUME_HISTORY=true, which Nextflow allows for a cloud cache."""
     sid = (gcs.read_text(session_uri) or "").strip()
-    return ["--no-resume", "--nf-params", f"-resume {sid}"] if SESSION_ID.match(sid) else []
+    # '=' form: argparse takes a separate value that starts with '-' for an option ("expected one argument")
+    return ["--no-resume", f"--nf-params=-resume {sid}"] if SESSION_ID.match(sid) else []
 
 
 def run(spec_uri: str, gcs=None, env: dict | None = None, popen=subprocess.Popen, home: Path | None = None) -> int:

@@ -138,7 +138,8 @@ class Runs:
         libs, bypasses = [], []
         wanted = set(run["input_library_ids"])
         found: dict[int, dict] = {}
-        for lib in self.lims.participant_libraries(run["participant"])["libraries"]:
+        part = self.lims.participant_libraries(run["participant"])
+        for lib in part["libraries"]:
             if lib["library_id"] in wanted:
                 found[lib["library_id"]] = lib
         deliveries: dict[str, dict] = {}
@@ -165,6 +166,8 @@ class Runs:
                 "bypasses": bypasses}
         if run.get("supersedes"):
             spec["supersedes"] = run["supersedes"]
+        if part.get("hla_alleles"):
+            spec["hla_alleles"] = list(part["hla_alleles"])
         contracts.validate("run_spec", spec)
         raft_manifest.build(spec)               # refuse a spec RAFT could not run (duplicate names, unknown type)
         return spec
@@ -205,7 +208,9 @@ class Runs:
                     self.lims.set_library_state(lib["library_id"], "qc_running", run_id=run["run_id"])
                 except Conflict:
                     pass                          # already qc_running (a repeated tick)
+        # the manifest goes with the move to running, so the LIMS run page shows what the engine was given
         self.lims.update_run(run["run_id"], {"state": "running", "batch_job_id": jid, "started": now(),
+                                             "manifest": raft_manifest.build(spec),
                                              "progress": {"tasks_completed": 0, "phase": "engine",
                                                           "message": "starting the runner"}})
         log.info("launched %s run %s as %s", run["workflow"], run["run_id"], jid)

@@ -53,7 +53,9 @@ def build(spec: dict, types: dict[str, dict] | None = None) -> str:
     types = types or {t["code"]: t for t in contracts.library_types()}
     names = run_names(spec["libraries"])
     seen: set[str] = set()
-    rows = ["\t".join(COLUMNS)]
+    alleles = ",".join(spec.get("hla_alleles") or [])
+    columns = COLUMNS + (["Alleles"] if alleles else [])   # a patient's genotype goes on every row, as RAFT requires
+    rows = ["\t".join(columns)]
     for lib in spec["libraries"]:
         t = types[lib["library_type"]]
         basenames = [staged_name(lib, f["uri"]) for f in lib["files"]]
@@ -65,6 +67,6 @@ def build(spec: dict, types: dict[str, dict] | None = None) -> str:
                "File_Prefix": file_prefix(basenames), "Sequencing_Method": SEQUENCING_METHOD[t["assay"]],
                "Normal": "TRUE" if t["role"] == "N" else "FALSE", "Group": "T0", "Platform": PLATFORM[t["platform"]],
                "Read_Type": "short-read" if t["platform"] == "ILM" else "long-read",
-               "Sample_Type": "normal" if t["role"] == "N" else "tumor"}
-        rows.append("\t".join(row[c] for c in COLUMNS))
+               "Sample_Type": "normal" if t["role"] == "N" else "tumor", "Alleles": alleles}
+        rows.append("\t".join(row[c] for c in columns))
     return "\n".join(rows) + "\n"

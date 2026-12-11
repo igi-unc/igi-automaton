@@ -35,8 +35,15 @@ Code: `src/igi_automaton/worker/`. Image: `worker/Dockerfile`, built from the re
   removed). An output ID in a path matches its submitted library exactly; a LIMS number matches when
   exactly one submitted library of that tube has a compatible platform. Otherwise a new library is
   proposed with unsure fields left empty.
+- Sample sheets (`samplesheets.py`): when file names carry no output ID, a delivery can include
+  `sample_sheet.tsv` (or `samplesheet.csv`, `sample_map.tsv`, ...) with a header row and columns
+  `file` (path or pattern relative to the sheet) and `output_id`; optional `lims_number` and
+  `library_type` must agree with the submitted library or the files are left to the person
+  confirming. The sheet needs a checksum like any file and is read once promoted. A sheet added to
+  a delivery already awaiting association makes the worker propose again (evidence `sample_sheet`).
+  An output ID in a file name that the sheet contradicts leaves the files to the person.
 
-Not yet: sample-ID evidence (`/api/pattern`), sample sheets, and Slack notices (WP8).
+Not yet: sample-ID evidence (`/api/pattern`), Illumina `SampleSheet.csv` sections, and Slack notices (WP8).
 
 ## Tests
 

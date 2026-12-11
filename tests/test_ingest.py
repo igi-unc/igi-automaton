@@ -482,9 +482,8 @@ def test_hasher_records_the_generation(tmp_path):
                 raise NotFound("gone")
             self.size = len(self.store[self.key])
 
-        def open(self, mode, chunk_size):
-            import io
-            return io.BytesIO(self.store[self.key])
+        def download_as_bytes(self, start, end, checksum):
+            return self.store[self.key][start:end + 1]
 
         def upload_from_string(self, body, content_type, if_generation_match):
             self.store[self.key] = body.encode()
@@ -507,3 +506,88 @@ def test_hasher_records_the_generation(tmp_path):
     rec = json.loads(c.store[(DATA, rec_name)])
     assert rec == {"md5": md5(R1), "size": len(R1), "generation": "7"}
     assert hasher.run(c, f"gs://{INC}/gone", "8", f"gs://{DATA}/checksums/x.g8.json") == 0   # replaced: nothing to do
+
+
+def test_parallel_md5_reads_ranges_in_order():
+    from igi_automaton.worker import hasher
+    import random
+    data = bytes(random.Random(1).randrange(256) for _ in range(10_007))
+
+    class Blob:
+        def download_as_bytes(self, start, end, checksum):
+            import time
+            time.sleep(random.random() / 1000)                          # finish out of order
+            return data[start:end + 1]
+    for chunk, streams in ((1000, 4), (3, 7), (20_000, 2), (10_007, 1)):
+        assert hasher.parallel_md5(Blob(), len(data), chunk, streams) == (md5(data), len(data))
+    assert hasher.parallel_md5(Blob(), len(data) + 5, 1000, 3)[0] is None   # short object: no checksum
+
+
+# ---------------------------------------------------------------------- sample sheets
+
+def test_sample_sheet_parsing():
+    from igi_automaton.worker import samplesheets as ss
+    assert ss.is_sheet_name("D/sample_sheet.tsv") and ss.is_sheet_name("D/SampleSheet.csv") and ss.is_sheet_name("D/x.sample_map.tsv")
+    assert not ss.is_sheet_name("D/md5sums.txt") and not ss.is_sheet_name("D/sample_sheet.tsv.md5")
+    text = ("# a comment\nFile\tOutput_ID\tlims_number\tlibrary_type\tnotes\n"
+            "000065/wes_R?.fastq.gz\tSQ00001\t000065\tad-wes-tumor\tx\n"
+            "/abs/outside.fastq.gz\tSQ00002\t\t\t\n"
+            "000065/wgs_R1.fastq.gz\tSQ2\t\t\t\n"
+            "000065/wgs_R2.fastq.gz\tSQ00003\t65\t\t\n")
+    entries, problems = ss.parse("D/sub/sample_sheet.tsv", text)
+    assert [(e.pattern, e.output_id, e.lims_number, e.library_type) for e in entries] == [
+        ("D/sub/000065/wes_R?.fastq.gz", "SQ00001", "000065", "ad-wes-tumor"), ("D/sub/000065/wgs_R2.fastq.gz", "SQ00003", None, None)]
+    assert len(problems) == 3
+    assert ss.parse("D/samplesheet.csv", "file,output_id\na.bam,SQ00004\n")[0][0].pattern == "D/a.bam"
+    assert ss.parse("D/samplesheet.csv", "name,id\na.bam,SQ00004\n") == ([], ["the header needs a file column and an output_id column"])
+    two = ss.parse("D/sample_sheet.tsv", "file\toutput_id\n*.bam\tSQ00001\nx.bam\tSQ00002\n")[0]
+    got, problems = ss.assign(["D/x.bam", "D/y.bam", "D/z.fastq.gz"], two)
+    assert {p: e.output_id for p, e in got.items()} == {"D/y.bam": "SQ00001"} and len(problems) == 1
+
+
+def test_a_sample_sheet_added_later_maps_files_to_their_libraries(world):
+    w = world
+    tube = w.lims.tube() if w.lims.name == "real" else "000042"
+    gex, tcr = w.lims.submit([("SQ00001", tube, "ar-gex-tumor"), ("SQ00002", tube, "ar-tcr-tumor")])
+    named = {f"{tube}/GEX_R1.fastq.gz": R1, f"{tube}/GEX_R2.fastq.gz": R2,
+             f"{tube}/TCR_R1.fastq.gz": R1 + b"g", f"{tube}/TCR_R2.fastq.gz": R2 + b"g"}
+    for rel, data in named.items():
+        w.upload(rel, data)
+    out = w.upload("md5sums.txt", md5sums(**named))
+    assert out.state == "awaiting_association" and out.proposals == 2
+    assert {p.get("library_id") for p in w.lims.proposals_of("d-0001")}.isdisjoint({gex, tcr})   # one tube, two ILM libraries
+    sheet = (f"file\toutput_id\tlims_number\tlibrary_type\n"
+             f"{tube}/GEX_R?.fastq.gz\tSQ00001\t{tube}\tar-gex-tumor\n"
+             f"{tube}/TCR_R1.fastq.gz\tSQ00002\t\t\n{tube}/TCR_R2.fastq.gz\tSQ00002\t\t\n").encode()
+    out = w.upload("sample_sheet.tsv", sheet)
+    assert out.state == "receiving"                                      # not checksummed yet: waits
+    out = w.upload("sample_sheet.tsv.md5", f"{md5(sheet)}  sample_sheet.tsv\n".encode())
+    assert out.state == "awaiting_association" and out.proposals == 2
+    props = w.lims.proposals_of("d-0001")
+    files = {p["library_id"]: sorted(p["files"]) for p in props}
+    assert files[gex] == [f"{D}/{tube}/GEX_R1.fastq.gz", f"{D}/{tube}/GEX_R2.fastq.gz"]
+    assert files[tcr] == [f"{D}/{tube}/TCR_R1.fastq.gz", f"{D}/{tube}/TCR_R2.fastq.gz"]
+    if w.lims.name == "fake":
+        assert {p["evidence"] for p in props} == {"sample_sheet"}
+    assert files_of(w)[f"{D}/sample_sheet.tsv"]["state"] == "promoted"   # kept with the delivery, not associated
+
+
+def test_a_sample_sheet_that_contradicts_the_library_is_not_used():
+    from igi_automaton import contracts
+    from igi_automaton.worker import samplesheets as ss
+    types = {t["code"]: t for t in contracts.library_types()}
+    libs = [{"library_id": 1, "state": "submitted", "delivery_id": None, "output_id": "SQ00001", "submitted_tube": "000065",
+             "lims_number": "000065", "library_type": "ad-wes-tumor"}]
+    reads = [{"incoming_path": "D/a_R1.fastq.gz"}, {"incoming_path": "D/a_R2.fastq.gz"}]
+    for extra, matched in (("\t000065\tad-wes-tumor", True), ("\t000065\tad-wgs-tumor", False), ("\t000066\t", False)):
+        entries = ss.parse("D/sample_sheet.tsv", f"file\toutput_id\tlims_number\tlibrary_type\na_R?.fastq.gz\tSQ00001{extra}\n")[0]
+        sheet, _ = ss.assign([r["incoming_path"] for r in reads], entries)
+        [p] = propose(reads, libs, types, sheet)
+        assert (p.get("library_id") == 1) is matched
+        assert p["evidence"] == ("sample_sheet" if matched else "none")
+    # a name that carries another output ID wins over nothing: the two disagree, so a person decides
+    entries = ss.parse("D/sample_sheet.tsv", "file\toutput_id\nSQ00009_R?.fastq.gz\tSQ00001\n")[0]
+    reads = [{"incoming_path": "D/SQ00009_R1.fastq.gz"}, {"incoming_path": "D/SQ00009_R2.fastq.gz"}]
+    sheet, _ = ss.assign([r["incoming_path"] for r in reads], entries)
+    [p] = propose(reads, libs, types, sheet)
+    assert "library_id" not in p and p["evidence"] == "none"

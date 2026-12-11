@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from typing import Callable
 
 from .. import contracts
-from . import manifests
+from . import manifests, samplesheets
 from .checksums import Checksums, Pending
 from .lims import Conflict, Lims
 from .settings import Settings
@@ -298,7 +298,7 @@ class Ingest:
         t = self.s.timeouts
 
         if all_promoted and (manifest_paths or unverified) and not missing:
-            if state != "awaiting_association":
+            if state != "awaiting_association" or out.promoted:   # a file added later (a sample sheet): propose again
                 out.proposals = self._propose(did)
                 state = self.lims.set_delivery_state(did, "awaiting_association")["state"]
             return state
@@ -330,9 +330,36 @@ class Ingest:
             return 0
         open_libs = [lib for lib in self.lims.libraries(["submitted", "proposed"])
                      if lib["state"] == "submitted" or lib["delivery_id"] == did]
-        proposals = propose(reads, open_libs, {t["code"]: t for t in contracts.library_types()})
+        sheet = self._sheet(detail, [f["incoming_path"] for f in reads])
+        proposals = propose(reads, open_libs, {t["code"]: t for t in contracts.library_types()}, sheet)
         self.lims.put_proposals(did, proposals)
         return len(proposals)
+
+
+    def _sheet(self, detail: dict, paths: list[str]) -> dict[str, "samplesheets.Entry"]:
+        """Read files the delivery's promoted sample sheets map to output IDs."""
+        entries = []
+        for f in detail["files"]:
+            if not samplesheets.is_sheet_name(f["incoming_path"]) or f["state"] != "promoted" or not f.get("data_uri"):
+                continue
+            bucket, _, name = f["data_uri"][5:].partition("/")
+            info = self.storage.stat(bucket, name)
+            if info is None:
+                continue
+            try:
+                text = self.storage.read_text(bucket, name, info.generation, samplesheets.MAX_SHEET_BYTES)
+            except Gone:
+                continue
+            found, problems = samplesheets.parse(f["incoming_path"], text)
+            entries += found
+            if problems:
+                log.warning("sample sheet has %d unusable row(s)", len(problems))
+        if not entries:
+            return {}
+        out, problems = samplesheets.assign(paths, entries)
+        if problems:
+            log.warning("sample sheets disagree about %d file(s); left for the person confirming", len(problems))
+        return out
 
 
 # ---------------------------------------------------------------------- matching (pure)
@@ -362,15 +389,26 @@ def stem(path: str) -> str:
     return posixpath.join(posixpath.dirname(path), s)
 
 
-def propose(reads: list[dict], open_libs: list[dict], types: dict[str, dict]) -> list[dict]:
+def propose(reads: list[dict], open_libs: list[dict], types: dict[str, dict], sheet: dict | None = None) -> list[dict]:
     """Group reads files into libraries and match each group to a submitted library when the evidence
-    is exact: an output ID in the path, or a LIMS number with exactly one submitted library of a
-    compatible platform. Unsure fields stay null for the person confirming."""
+    is exact: an output ID in the path or given by a sample sheet, or a LIMS number with exactly one
+    submitted library of a compatible platform. Unsure fields stay null for the person confirming."""
+    sheet = sheet or {}
     groups: dict[str, list[str]] = {}
+    from_sheet: dict[str, list] = {}
     for f in sorted(reads, key=lambda f: f["incoming_path"]):
         path = f["incoming_path"]
         ids = OUTPUT_ID.findall(path)
-        key = f"oid:{ids[-1]}" if ids else f"stem:{stem(path)}"
+        e = sheet.get(path)
+        if ids and e is not None and e.output_id != ids[-1]:
+            key = f"stem:{stem(path)}"             # the name and the sheet disagree: a person decides
+        elif ids:
+            key = f"oid:{ids[-1]}"
+        elif e is not None:
+            key = f"oid:{e.output_id}"
+            from_sheet.setdefault(key, []).append(e)
+        else:
+            key = f"stem:{stem(path)}"
         groups.setdefault(key, []).append(path)
 
     by_output = {lib["output_id"]: lib for lib in open_libs if lib.get("output_id")}
@@ -385,8 +423,12 @@ def propose(reads: list[dict], open_libs: list[dict], types: dict[str, dict]) ->
         prop = {"files": paths, "lims_number": None, "library_type": None, "evidence": "none"}
         if key.startswith("oid:"):
             oid = key[4:]
-            prop["evidence"] = "output_id"
+            prop["evidence"] = "sample_sheet" if key in from_sheet else "output_id"
             lib = by_output.get(oid)
+            if lib and not _sheet_agrees(lib, from_sheet.get(key, [])):
+                prop["evidence"] = "none"            # the sheet's tube or type contradicts the library: a person decides
+                out.append(prop)
+                continue
             if lib and lib["library_id"] not in taken:
                 prop["library_id"] = lib["library_id"]
                 taken.add(lib["library_id"])
@@ -408,3 +450,12 @@ def propose(reads: list[dict], open_libs: list[dict], types: dict[str, dict]) ->
                 prop["lims_number"] = n
         out.append(prop)
     return out
+
+
+def _sheet_agrees(lib: dict, entries: list) -> bool:
+    for e in entries:
+        if e.library_type and e.library_type != lib.get("library_type"):
+            return False
+        if e.lims_number and e.lims_number not in {lib.get("lims_number"), lib.get("submitted_tube")}:
+            return False
+    return True

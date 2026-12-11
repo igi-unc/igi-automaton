@@ -39,10 +39,17 @@
   (2026-12-08). Production requires `least_privilege`; the schema enforces it.
 - Project services are never disabled on destroy (they may be shared).
 - The data bucket's retention policy is set in production but never locked by Terraform.
-- Open: should the LIMS be reachable only from UNC's network and VPN (tablets on campus included)?
-  If so: an external HTTPS load balancer in front of the LIMS with a Cloud Armor allow-list of UNC's
-  ranges (from UNC ITS), and/or Identity-Aware Proxy with institutional accounts. Neither needs the
-  VPC, which holds only the database. Not available in `shared_editor` mode.
+- LIMS access (settled by the human lead on 2026-12-10, closing the spec's open decision 4):
+  Identity-Aware Proxy in front of the LIMS. People sign in with their UNC account through UNC
+  single sign-on (Duo included) and must belong to an allowed Google group; the LIMS keeps its own
+  accounts and roles behind the proxy. No VPN. Network location alone is not identity, so a Cloud
+  Armor allow-list of UNC ranges (external HTTPS load balancer, ranges from UNC ITS) is only an
+  optional second layer, added if UNC policy requires it. The worker passes the proxy with its
+  service account's identity token, as well as the LIMS write token. Shared devices (print station,
+  tablets) need a UNC account in the allowed group. Enabling the proxy grants Google's IAP service
+  the invoker role on the LIMS and the group access, so it is not available in `shared_editor`
+  mode; until then the sandbox LIMS is reached through `gcloud run services proxy`. Later: the LIMS
+  may trust the proxy's signed identity so people sign in once.
 
 ## LIMS automation API (WP2 part 2, igi-lims)
 

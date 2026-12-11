@@ -106,6 +106,7 @@ templates:
           run_failed: "a run failed"
           run_stale: "a run stopped reporting"
           missing_slack_id: "a user has no Slack ID"
+          checksum_failed: "a file could not be checksummed"
     text: "Task {task_id} needs a person: {kind}."
     mention: [task_assignees]
     thread: "task:{task_id}"

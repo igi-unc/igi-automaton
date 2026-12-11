@@ -36,8 +36,13 @@ def create_app(settings: Settings | None = None, ingest: Ingest | None = None, r
         if ingest is not None:
             return ingest
         if "ingest" not in state:
+            from .batch import Batch
+            from .checksums import Checksums
             s = settings or Settings.from_env()
-            state["ingest"] = Ingest(s, Lims(http_send(s.lims_url, s.lims_token)), GcsStorage())
+            storage = GcsStorage()
+            batch = Batch(s.environment["gcp"]["project_id"], s.environment["gcp"]["region"])
+            state["ingest"] = Ingest(s, Lims(http_send(s.lims_url, s.lims_token)), storage,
+                                     checksums=Checksums(s, storage, batch))
         return state["ingest"]
 
     def get_runs() -> Runs:
@@ -79,11 +84,12 @@ def create_app(settings: Settings | None = None, ingest: Ingest | None = None, r
     def tick():
         # The tick always re-evaluates deliveries: timeouts and closed deliveries move without uploads.
         # Without storage events (shared_editor mode) it is also how uploads are found.
-        summary = {"deliveries": 0, "promoted": 0, "tasks": 0}
+        summary = {"deliveries": 0, "promoted": 0, "tasks": 0, "hashing": 0}
         for out in get_ingest().poll():
             summary["deliveries"] += 1
             summary["promoted"] += len(out.promoted)
             summary["tasks"] += len(out.tasks)
+            summary["hashing"] += out.hashing
         r = get_runs().tick()
         summary.update({"runs_queued": r.queued, "runs_launched": r.launched, "runs_progressed": r.progressed,
                         "runs_succeeded": r.succeeded, "runs_failed": r.failed, "run_problems": len(r.problems)})

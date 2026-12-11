@@ -14,8 +14,14 @@ Code: `src/igi_automaton/worker/`. Image: `worker/Dockerfile`, built from the re
 - Manifests: md5sum lists (`md5sums.txt`, `checksums.txt`, BSD `MD5 (f) = h` lines) and `<file>.md5`
   sidecars. Paths are relative to the manifest's folder. A file named like a manifest that holds no
   checksum lines is an ordinary file.
-- Each listed file is hashed by reading exactly the generation that landed. A match is promoted at
-  once: copied to `deliveries/<delivery id>/<relative path>` in the data bucket only if that
+- Each listed file's MD5 is that of exactly the generation that landed. Cloud Storage stores one
+  for objects uploaded in one piece. Parts uploads (`gcloud storage cp` and `gsutil` split large
+  files by default) carry only a CRC32C, so `checksums.py` reads them: up to 1 GiB in the tick,
+  larger ones in a Batch job (`hasher.py`, the worker image, `component=hasher` label). That job
+  writes `checksums/<bucket>/<object>.g<generation>.json` to the data bucket, which the next tick
+  reads. While a job runs the file stays `landed` and the Queue shows the delivery under
+  "Arriving". Three attempts that end without a record open a `checksum_failed` task. A match is
+  promoted at once: copied to `deliveries/<delivery id>/<relative path>` in the data bucket only if that
   generation is still live, the copy's size and CRC32C checked, the LIMS told, then the incoming
   object deleted. A file replaced mid-way is verified again from the start.
 - Manifests are promoted last, once everything they list is promoted.

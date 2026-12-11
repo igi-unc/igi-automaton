@@ -183,12 +183,12 @@ def test_7_file_replaced_during_promotion(world):
     w = world
     w.upload("md5sums.txt", md5sums(**{"S1_R1.fastq.gz": R1}))
     name = f"{V}/{D}/S1_R1.fastq.gz"
-    first = w.storage.put(INC, name, R1)
+    first = w.storage.put(INC, name, R1, composite=True)               # parts uploads: the worker reads them
     replaced = {}
 
     def vendor_reuploads(bucket, obj):
         if obj == name and not replaced:
-            replaced["gen"] = w.storage.put(INC, name, R1)              # same bytes, a new generation
+            replaced["gen"] = w.storage.put(INC, name, R1, composite=True)  # same bytes, a new generation
     w.storage.before_copy = vendor_reuploads
     out = w.ingest.on_object(INC, name)
     assert out.promoted == [] and out.state == "receiving"              # the old version is not promoted
@@ -205,7 +205,7 @@ def test_8_every_event_twice(world):
     for rel, data in (("S1_R1.fastq.gz", R1), ("S1_R2.fastq.gz", R2),
                       ("md5sums.txt", md5sums(**{"S1_R1.fastq.gz": R1, "S1_R2.fastq.gz": R2}))):
         name = f"{V}/{D}/{rel}"
-        w.storage.put(INC, name, data)
+        w.storage.put(INC, name, data, composite=True)
         w.ingest.on_object(INC, name)
         w.ingest.on_object(INC, name)
     w.ingest.poll()
@@ -362,6 +362,148 @@ def test_routes(world):
     assert client.post("/events/storage", json={"message": {}}).status_code == 400
     w.storage.put(INC, f"{V}/{D}/md5sums.txt", md5sums(**{"S1_R1.fastq.gz": R1}))
     r = client.post("/tick", json={"source": "scheduler"})
-    assert r.get_json() == {"deliveries": 1, "promoted": 2, "tasks": 0, "runs_queued": 0, "runs_launched": 0,
+    assert r.get_json() == {"deliveries": 1, "promoted": 2, "tasks": 0, "hashing": 0, "runs_queued": 0, "runs_launched": 0,
                             "runs_progressed": 0, "runs_succeeded": 0, "runs_failed": 0, "run_problems": 0}
     assert client.post("/events/batch", json={}).status_code == 200      # a wake-up: runs are re-read
+
+
+# ---------------------------------------------------------------------- large parts uploads: hash jobs
+
+def _hash_world(w, inline_max=10):
+    """The world with Batch and a tiny inline limit, so the read files go to hash jobs."""
+    from igi_automaton.worker.batch import FakeBatch
+    from igi_automaton.worker.checksums import Checksums
+    env = {**w.ingest.s.environment, "images": {"worker": "registry.example/worker@sha256:" + "0" * 64},
+           "checksums": {"inline_max_bytes": inline_max}}
+    s = Settings.build(env)
+    w.batch = FakeBatch()
+    w.ingest = Ingest(s, w.ingest.lims, w.storage, w.clock, checksums=Checksums(s, w.storage, w.batch))
+
+    def upload(rel, data, folder=D):
+        name = f"{V}/{folder}/{rel}"
+        w.storage.put(INC, name, data)
+        return w.ingest.on_object(INC, name)
+    w.upload = upload
+    return w
+
+
+def _run_hash_jobs(w):
+    """What the Batch VMs do: run hasher.py against the fake storage, then mark the jobs done."""
+    from igi_automaton.worker.checksums import RECORD_PREFIX
+    for jid, job in w.batch.jobs.items():
+        if w.batch.states[jid] != "RUNNING":
+            continue
+        src = job.env["IGI_HASH_SOURCE"][5:].partition("/")
+        rec = job.env["IGI_HASH_RECORD"][5:].partition("/")
+        assert rec[0] == DATA and rec[2].startswith(RECORD_PREFIX)
+        data = w.storage.versions.get((src[0], src[2], job.env["IGI_HASH_GENERATION"]))
+        if data is not None:
+            w.storage.put(rec[0], rec[2], json.dumps({"md5": md5(data), "size": len(data),
+                                                      "generation": job.env["IGI_HASH_GENERATION"]}).encode())
+        w.batch.states[jid] = "SUCCEEDED"
+
+
+def test_large_parts_uploads_are_hashed_by_batch_jobs(world):
+    w = _hash_world(world)
+    w.storage.put(INC, f"{V}/{D}/S1_R1.fastq.gz", R1, composite=True)
+    w.storage.put(INC, f"{V}/{D}/S1_R2.fastq.gz", R2, composite=True)
+    out = w.upload("md5sums.txt", md5sums(**{"S1_R1.fastq.gz": R1, "S1_R2.fastq.gz": R2}))
+    assert out.hashing == 2 and out.promoted == [] and out.state == "receiving"
+    assert {f["state"] for p, f in files_of(w).items() if p.endswith(".gz")} == {"landed"}
+    assert w.storage.streamed == []                                     # the tick read nothing large
+    job = next(iter(w.batch.jobs.values()))
+    assert job.args == ["python", "-m", "igi_automaton.worker.hasher"] and job.labels["component"] == "hasher"
+    assert "S1_R1" not in job.job_id
+    # a second pass while the jobs run starts nothing new
+    assert w.ingest.poll()[0].hashing == 2 and len(w.batch.jobs) == 2
+    _run_hash_jobs(w)
+    out = w.ingest.poll()[0]
+    assert out.state == "awaiting_association" and out.hashing == 0
+    assert files_of(w)[f"{D}/S1_R1.fastq.gz"]["computed_md5"] == md5(R1)
+    assert w.storage.streamed == [] and w.lims.open_tasks() == []
+
+
+def test_a_hash_record_that_disagrees_is_a_mismatch(world):
+    w = _hash_world(world)
+    w.storage.put(INC, f"{V}/{D}/S1_R1.fastq.gz", R1 + b"x", composite=True)   # corrupted in transit
+    w.upload("md5sums.txt", md5sums(**{"S1_R1.fastq.gz": R1}))
+    _run_hash_jobs(w)
+    out = w.ingest.poll()[0]
+    assert files_of(w)[f"{D}/S1_R1.fastq.gz"]["state"] == "mismatch" and out.promoted == []
+    assert [t["kind"] for t in w.lims.open_tasks()] == ["file_mismatch"]
+
+
+def test_hash_jobs_retry_then_open_a_task(world):
+    w = _hash_world(world)
+    w.storage.put(INC, f"{V}/{D}/S1_R1.fastq.gz", R1, composite=True)
+    w.upload("md5sums.txt", md5sums(**{"S1_R1.fastq.gz": R1}))
+    for attempt in range(3):
+        assert len(w.batch.jobs) == attempt + 1
+        for jid in w.batch.jobs:
+            w.batch.states[jid] = "FAILED"                              # the VM was lost; no record
+        w.ingest.poll()
+    assert len(w.batch.jobs) == 3
+    assert [t["kind"] for t in w.lims.open_tasks()] == ["checksum_failed"]
+    assert files_of(w)[f"{D}/S1_R1.fastq.gz"]["state"] == "landed"
+
+
+def test_a_record_for_another_generation_is_ignored(world):
+    w = _hash_world(world)
+    name = f"{V}/{D}/S1_R1.fastq.gz"
+    gen = w.storage.put(INC, name, R1, composite=True)
+    from igi_automaton.worker.checksums import record_name
+    w.storage.put(DATA, record_name(INC, name, gen), json.dumps({"md5": md5(R1), "size": 1, "generation": gen}).encode())
+    out = w.upload("md5sums.txt", md5sums(**{"S1_R1.fastq.gz": R1}))
+    assert out.hashing == 1                                             # the bad record is not trusted
+
+
+def test_small_parts_uploads_are_read_in_the_tick(world):
+    w = _hash_world(world, inline_max=1 << 20)
+    w.storage.put(INC, f"{V}/{D}/S1_R1.fastq.gz", R1, composite=True)
+    out = w.upload("md5sums.txt", md5sums(**{"S1_R1.fastq.gz": R1}))
+    assert out.state == "awaiting_association" and w.batch.jobs == {}
+    assert len(w.storage.streamed) == 1
+
+
+def test_hasher_records_the_generation(tmp_path):
+    from igi_automaton.worker import hasher
+
+    class Blob:
+        def __init__(self, store, bucket, name, generation=None):
+            self.store, self.key, self.generation = store, (bucket, name), generation
+            self.md5_hash, self.size = None, None
+
+        def exists(self):
+            return self.key in self.store
+
+        def reload(self):
+            from google.api_core.exceptions import NotFound
+            if self.key not in self.store:
+                raise NotFound("gone")
+            self.size = len(self.store[self.key])
+
+        def open(self, mode, chunk_size):
+            import io
+            return io.BytesIO(self.store[self.key])
+
+        def upload_from_string(self, body, content_type, if_generation_match):
+            self.store[self.key] = body.encode()
+
+    class Client:
+        def __init__(self):
+            self.store = {(INC, "a/b.fastq.gz"): R1}
+
+        def bucket(self, b):
+            c = self
+
+            class Bk:
+                def blob(self, name, generation=None):
+                    return Blob(c.store, b, name, generation)
+            return Bk()
+
+    c = Client()
+    rec_name = f"checksums/{INC}/a/b.fastq.gz.g7.json"
+    assert hasher.run(c, f"gs://{INC}/a/b.fastq.gz", "7", f"gs://{DATA}/{rec_name}") == 0
+    rec = json.loads(c.store[(DATA, rec_name)])
+    assert rec == {"md5": md5(R1), "size": len(R1), "generation": "7"}
+    assert hasher.run(c, f"gs://{INC}/gone", "8", f"gs://{DATA}/checksums/x.g8.json") == 0   # replaced: nothing to do

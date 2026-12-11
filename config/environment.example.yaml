@@ -49,6 +49,10 @@ artifact_registry:
 #   max_task_cpus: 16
 #   max_task_memory_gb: 64
 
+# checksums:                       # uploads stored without an MD5 (parts uploads)
+#   inline_max_bytes: 1073741824   # larger ones are hashed by a Batch job on the batch network
+#   machine_type: e2-standard-4
+
 vendors:
   - code: VND-A                    # invented code; the vendor's name stays out of every file
     folder: vnd-a

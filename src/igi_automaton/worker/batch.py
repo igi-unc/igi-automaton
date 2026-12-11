@@ -31,6 +31,9 @@ class HeadJob:
     private: bool = True
     service_account: str | None = None
     max_run_hours: int = 72
+    cpu_milli: int = 1500
+    memory_mib: int = 5000
+    boot_disk_gb: int = 50
 
 
 class Batch:
@@ -50,11 +53,11 @@ class Batch:
         from google.cloud import batch_v1 as b
         runnable = b.Runnable(container=b.Runnable.Container(image_uri=h.image, commands=h.args))
         task = b.TaskSpec(runnables=[runnable], max_retry_count=0, max_run_duration=f"{h.max_run_hours * 3600}s",
-                          compute_resource=b.ComputeResource(cpu_milli=1500, memory_mib=5000),
+                          compute_resource=b.ComputeResource(cpu_milli=h.cpu_milli, memory_mib=h.memory_mib),
                           environment=b.Environment(variables=h.env))
         policy = b.AllocationPolicy.InstancePolicy(
             machine_type=h.machine_type, provisioning_model=b.AllocationPolicy.ProvisioningModel.STANDARD,
-            boot_disk=b.AllocationPolicy.Disk(size_gb=50))
+            boot_disk=b.AllocationPolicy.Disk(size_gb=h.boot_disk_gb))
         alloc = b.AllocationPolicy(instances=[b.AllocationPolicy.InstancePolicyOrTemplate(policy=policy)],
                                    location=b.AllocationPolicy.LocationPolicy(allowed_locations=[f"regions/{self.region}"]),
                                    labels=h.labels)

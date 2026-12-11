@@ -42,7 +42,7 @@ resource "google_storage_bucket" "b" {
 # ---------------------------------------------------------------- who may do what (least access)
 # Worker: verifies and promotes uploads, writes run specs, reads runner status, cleans workflows.
 # Runner: reads reads and references, works in workflows, publishes to its own results prefix.
-# LIMS: attachments only. Vendors: create and delete in their own incoming folder (vendors.tf).
+# Hasher: reads one upload, writes its checksum record (data/checksums/). LIMS: attachments only. Vendors: create and delete in their own incoming folder (vendors.tf).
 
 locals {
   bucket_grants = [
@@ -50,6 +50,9 @@ locals {
     { bucket = "data", member = "worker", role = "roles/storage.objectCreator" },   # create only: no one deletes
     { bucket = "data", member = "worker", role = "roles/storage.objectViewer" },    # check the copy
     { bucket = "data", member = "runner", role = "roles/storage.objectViewer" },
+    { bucket = "incoming", member = "hasher", role = "roles/storage.objectViewer" },
+    { bucket = "data", member = "hasher", role = "roles/storage.objectCreator" }, # checksums/ records
+    { bucket = "data", member = "hasher", role = "roles/storage.objectViewer" },  # is the record there yet
     { bucket = "workflows", member = "runner", role = "roles/storage.objectAdmin" },
     { bucket = "workflows", member = "worker", role = "roles/storage.objectAdmin" }, # retention clean-up
     { bucket = "results", member = "runner", role = "roles/storage.objectCreator" }, # create only

@@ -240,6 +240,10 @@ resource "google_cloud_run_v2_service" "worker" {
         value = local.identity["runner"]
       }
       env {
+        name  = "IGI_HASHER_SERVICE_ACCOUNT"
+        value = local.identity["hasher"]
+      }
+      env {
         name  = "IGI_POLL_INCOMING"
         value = local.least ? "0" : "1"
       }

@@ -681,7 +681,7 @@ components:
     TaskKind:
       enum: [delivery_incomplete, delivery_no_manifest, file_mismatch, file_unlisted, promotion_failed,
              identity_failed, duplicate_library_type, library_withdrawn, library_blocked, run_failed,
-             run_stale, missing_slack_id]
+             run_stale, missing_slack_id, checksum_failed]
 
     Error:
       type: object

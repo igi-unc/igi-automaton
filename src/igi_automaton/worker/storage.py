@@ -28,6 +28,7 @@ class ObjectInfo:
     generation: str
     size: int
     crc32c: str | None
+    md5: str | None = None                   # hex, as Cloud Storage stores it; None for composite objects
 
 
 class Storage(Protocol):
@@ -46,7 +47,8 @@ class GcsStorage:
 
     @staticmethod
     def _info(b) -> ObjectInfo:
-        return ObjectInfo(b.name, str(b.generation), int(b.size or 0), b.crc32c)
+        md5 = base64.b64decode(b.md5_hash).hex() if b.md5_hash else None
+        return ObjectInfo(b.name, str(b.generation), int(b.size or 0), b.crc32c, md5)
 
     def list(self, bucket, prefix=""):
         return [self._info(b) for b in self.client.list_blobs(bucket, prefix=prefix)]
@@ -59,9 +61,15 @@ class GcsStorage:
         return self.client.bucket(bucket).blob(name, generation=int(generation))
 
     def md5(self, bucket, name, generation):
+        """The generation's MD5: Cloud Storage's own when it has one, else computed by reading the object
+        (composite objects, such as parallel uploads, carry none). Callers keep large reads out of the tick."""
         from google.api_core.exceptions import NotFound
         h = hashlib.md5()
         try:
+            blob = self._blob(bucket, name, generation)
+            blob.reload()
+            if blob.md5_hash:
+                return base64.b64decode(blob.md5_hash).hex()
             with self._blob(bucket, name, generation).open("rb", chunk_size=CHUNK) as f:
                 for chunk in iter(lambda: f.read(CHUNK), b""):
                     h.update(chunk)
@@ -123,11 +131,15 @@ class FakeStorage:
         self._gen = itertools.count(1_700_000_000_000_001)
         self.calls: list[tuple] = []
         self.before_copy = None                  # hook: called (bucket, name) just before a copy
+        self.composite: set[tuple[str, str, str]] = set()     # generations stored without an MD5
+        self.streamed: list[tuple[str, str, str]] = []        # md5 calls that had to read the data
 
-    def put(self, bucket: str, name: str, data: bytes) -> str:
+    def put(self, bucket: str, name: str, data: bytes, composite: bool = False) -> str:
         gen = str(next(self._gen))
         self.live[(bucket, name)] = (gen, data)
         self.versions[(bucket, name, gen)] = data
+        if composite:
+            self.composite.add((bucket, name, gen))
         return gen
 
     def remove(self, bucket: str, name: str) -> None:
@@ -142,7 +154,8 @@ class FakeStorage:
 
     def _info(self, bucket, name) -> ObjectInfo:
         gen, data = self.live[(bucket, name)]
-        return ObjectInfo(name, gen, len(data), crc32c_b64(data))
+        md5 = None if (bucket, name, gen) in self.composite else hashlib.md5(data).hexdigest()
+        return ObjectInfo(name, gen, len(data), crc32c_b64(data), md5)
 
     def list(self, bucket, prefix=""):
         return [self._info(bucket, n) for n in self.names(bucket, prefix)]
@@ -155,6 +168,8 @@ class FakeStorage:
         data = self.versions.get((bucket, name, generation))
         if data is None:
             raise Gone(name)
+        if (bucket, name, generation) in self.composite:
+            self.streamed.append((bucket, name, generation))
         return hashlib.md5(data).hexdigest()
 
     def read_text(self, bucket, name, generation, limit):
@@ -172,7 +187,7 @@ class FakeStorage:
         live = self.live.get((bucket, name))
         if live is None or live[0] != generation:
             raise SourceChanged(name)
-        self.put(dst_bucket, dst_name, live[1])
+        self.put(dst_bucket, dst_name, live[1], composite=(bucket, name, generation) in self.composite)
         return self._info(dst_bucket, dst_name)
 
     def delete_generation(self, bucket, name, generation):

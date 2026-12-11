@@ -7,6 +7,7 @@ locals {
     runner    = "IGI runner (Batch head job and its task jobs)"
     invoker   = "Pub/Sub push and Cloud Scheduler calls to the worker"
     refstager = "Stages workflow references into the refs bucket"
+    hasher    = "Checksums large parts uploads (Batch jobs the worker starts)"
   }
 }
 
@@ -31,6 +32,8 @@ locals {
     { member = "worker", role = "roles/batch.jobsEditor" }, # launch and cancel head jobs
     { member = "refstager", role = "roles/batch.agentReporter" },
     { member = "refstager", role = "roles/logging.logWriter" },
+    { member = "hasher", role = "roles/batch.agentReporter" },
+    { member = "hasher", role = "roles/logging.logWriter" },
   ]
 }
 
@@ -50,9 +53,17 @@ resource "google_service_account_iam_member" "act_as_runner" {
   member             = "serviceAccount:${local.identity[each.key]}"
 }
 
-# Runner pulls its images from this project's registry.
+# The worker starts checksum jobs as the hasher.
+resource "google_service_account_iam_member" "act_as_hasher" {
+  count              = local.least ? 1 : 0
+  service_account_id = google_service_account.sa["hasher"].name
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${local.identity["worker"]}"
+}
+
+# Runner pulls its images from this project's registry; the hasher runs the worker image.
 resource "google_artifact_registry_repository_iam_member" "runner_pull" {
-  for_each   = local.least ? toset(["runner", "refstager"]) : toset([])
+  for_each   = local.least ? toset(["runner", "refstager", "hasher"]) : toset([])
   location   = google_artifact_registry_repository.images.location
   repository = google_artifact_registry_repository.images.name
   role       = "roles/artifactregistry.reader"

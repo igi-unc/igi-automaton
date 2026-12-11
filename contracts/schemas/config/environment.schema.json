@@ -246,6 +246,17 @@
         }
       }
     },
+    "checksums": {
+      "description": "Checksums of uploads Cloud Storage stores without an MD5 (parts uploads). Small ones are read in the worker's tick; larger ones by a Batch job on the batch network.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "inline_max_bytes": {"description": "Read in the tick up to this size. Default 1 GiB.", "type": "integer", "minimum": 0},
+        "inline_budget_bytes": {"description": "At most this much read in the tick per delivery pass. Default 4 GiB.", "type": "integer", "minimum": 0},
+        "machine_type": {"description": "Default e2-standard-4.", "type": "string", "pattern": "^[a-z0-9-]+$"},
+        "max_run_hours": {"description": "Default 12.", "type": "integer", "minimum": 1}
+      }
+    },
     "batch": {
       "description": "Where runs execute on Google Batch (WP6). Head jobs and their task jobs use this network. Task VMs pull container images and the head job clones RAFT modules from gitlab.com, so the subnet needs outbound access (Cloud NAT) unless every image is mirrored. Omit to use the project's default network.",
       "type": "object",

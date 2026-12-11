@@ -20,6 +20,7 @@ from typing import Callable
 
 from .. import contracts
 from . import manifests
+from .checksums import Checksums, Pending
 from .lims import Conflict, Lims
 from .settings import Settings
 from .storage import Gone, ObjectInfo, SourceChanged, Storage
@@ -61,12 +62,15 @@ class Outcome:
     promoted: list[str] = field(default_factory=list)
     tasks: list[str] = field(default_factory=list)
     proposals: int = 0
+    hashing: int = 0                     # files a hash job is reading
     note: str = ""
 
 
 class Ingest:
-    def __init__(self, settings: Settings, lims: Lims, storage: Storage, clock: Callable[[], datetime] = utcnow):
+    def __init__(self, settings: Settings, lims: Lims, storage: Storage, clock: Callable[[], datetime] = utcnow,
+                 checksums: Checksums | None = None):
         self.s, self.lims, self.storage, self.clock = settings, lims, storage, clock
+        self.checksums = checksums or Checksums(settings, storage)     # without Batch, large parts-uploads fail
         self.incoming = settings.buckets["incoming"]
         self.data = settings.buckets["data"]
 
@@ -124,35 +128,51 @@ class Ingest:
         updates: dict[str, dict] = {}
         promote: list[str] = []
 
+        # Checksums first, together: most come from Cloud Storage; large parts-uploads go to hash jobs.
+        need = []
+        for path, o in objs.items():
+            k = known.get(path)
+            if (k and k["state"] == "promoted") or path in manifest_paths:
+                continue
+            if k is not None and k["generation"] == o.generation and k.get("computed_md5"):
+                continue
+            if path in listed or unverified:
+                need.append(o)
+        hashed, pending = self.checksums.compute(self.incoming, need, did) if need else ({}, Pending())
+        waiting = set(pending.started + pending.running + pending.failed)
+
         for path, o in sorted(objs.items()):
             k = known.get(path)
             if k and k["state"] == "promoted":
                 continue                           # final; a later upload to the same path needs a new delivery
             is_manifest = path in manifest_paths
             same = k is not None and k["generation"] == o.generation
-            computed = k["computed_md5"] if same else None
+            computed = (k["computed_md5"] if same else None) or hashed.get(o.name)
             vendor_md5, mpath = listed.get(path, (None, None))
+            if computed is None and o in need and o.name not in waiting:
+                continue                           # replaced while reading; the next pass sees the new version
             if is_manifest:
                 state = "landed"
             elif vendor_md5 is None:
                 state = "unlisted"
+            elif computed is None:
+                state = "landed"                   # a hash job is reading it
             else:
-                if computed is None:
-                    try:
-                        computed = self.storage.md5(self.incoming, o.name, o.generation)
-                    except Gone:
-                        continue                   # replaced while reading; the next pass sees the new version
                 state = "verified" if computed == vendor_md5 else "mismatch"
             row = {"incoming_path": path, "generation": o.generation, "size": o.size, "state": state,
                    "is_reads": bool(READS.search(path)) and not is_manifest, "computed_md5": computed,
                    "vendor_md5": vendor_md5, "manifest_path": mpath}
             if not same or any(k.get(f) != row[f] for f in ("state", "computed_md5", "vendor_md5", "manifest_path")):
                 updates[path] = row
-            if state == "verified" or (unverified and state == "unlisted"):
+            if state == "verified" or (unverified and state == "unlisted" and computed is not None):
                 promote.append(path)
             if state == "mismatch":
                 out.tasks += self._task("file_mismatch", {"type": "delivery_file", "id": f"{did}/{path}"},
                                         _key("file_mismatch", did, _path_hash(path)))
+
+        if pending.failed:
+            out.tasks += self._task("checksum_failed", {"type": "delivery", "id": did}, _key("checksum_failed", did))
+        out.hashing = len(pending.started) + len(pending.running)
 
         if updates:
             self.lims.put_files(did, list(updates.values()))

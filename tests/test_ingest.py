@@ -348,7 +348,12 @@ def push(bucket, name, event="OBJECT_FINALIZE"):
 
 def test_routes(world):
     w = world
-    client = create_app(ingest=w.ingest).test_client()
+    from igi_automaton.worker.runs import Summary
+
+    class NoRuns:
+        def tick(self):
+            return Summary()
+    client = create_app(ingest=w.ingest, runs=NoRuns()).test_client()
     w.storage.put(INC, f"{V}/{D}/S1_R1.fastq.gz", R1)
     r = client.post("/events/storage", json=push(INC, f"{V}/{D}/S1_R1.fastq.gz"))
     assert r.status_code == 200 and r.get_json()["delivery"] == "d-0001"
@@ -357,5 +362,6 @@ def test_routes(world):
     assert client.post("/events/storage", json={"message": {}}).status_code == 400
     w.storage.put(INC, f"{V}/{D}/md5sums.txt", md5sums(**{"S1_R1.fastq.gz": R1}))
     r = client.post("/tick", json={"source": "scheduler"})
-    assert r.get_json() == {"deliveries": 1, "promoted": 2, "tasks": 0}
-    assert client.post("/events/batch", json={}).status_code == 204
+    assert r.get_json() == {"deliveries": 1, "promoted": 2, "tasks": 0, "runs_queued": 0, "runs_launched": 0,
+                            "runs_progressed": 0, "runs_succeeded": 0, "runs_failed": 0, "run_problems": 0}
+    assert client.post("/events/batch", json={}).status_code == 200      # a wake-up: runs are re-read

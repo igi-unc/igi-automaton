@@ -1,0 +1,85 @@
+"""quick-qc's report, as QC results the LIMS takes (POST /api/samples/<lims_number>/qc, one result per
+library named L<library_id>). The worker reads it from the run's results after a QC run succeeds.
+
+quick-qc writes qc_report/qc_samples.tsv (one row per library: qc_status, failed checks) and
+qc_report/qc_checks.tsv (one row per check). Libraries are matched by Run_Name (raft_manifest.run_names).
+
+The same-person verdict: quick-qc names it identity.patient; the gate reads the check named by
+gate.identity_check (identity.same_person). PASS and FAIL carry over; anything else, including
+quick-qc's WARN "no somalier profile" for a participant's only library, is NA (build spec: NA is
+for types the check cannot assess and for a participant's only library).
+"""
+from __future__ import annotations
+
+import csv
+import io
+import math
+import re
+
+QUICK_QC_IDENTITY = "identity.patient"
+STATUSES = {"PASS", "WARN", "FAIL", "NA"}
+_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+
+
+def _rows(text: str | None) -> list[dict]:
+    if not text:
+        return []
+    return list(csv.DictReader(io.StringIO(text), delimiter="\t"))
+
+
+def find(files: list[dict], name: str) -> str | None:
+    for f in files:
+        if f["uri"].endswith("/qc_report/" + name):
+            return f["uri"]
+    return None
+
+
+def metrics_for(metrics: dict | None) -> dict:
+    """quick-qc's per-library metrics.json as extra LIMS metrics: plain values only, named qq.<name> so they never
+    collide with the metrics the LIMS validates itself."""
+    out = {}
+    for k, v in (metrics or {}).items():
+        name = f"qq.{k}"
+        if not _NAME.match(name):
+            continue
+        if isinstance(v, str):
+            out[name] = v[:500]
+        elif isinstance(v, bool) or (isinstance(v, (int, float)) and math.isfinite(v)):
+            out[name] = v
+    return out
+
+
+def results(samples_tsv: str | None, checks_tsv: str | None, run_names: dict[int, str], identity_check: str,
+            metrics: dict[int, dict] | None = None) -> dict[int, dict]:
+    """{library_id: result} for every library quick-qc reported. A library missing from the report is absent."""
+    by_name = {v: k for k, v in run_names.items()}
+    out: dict[int, dict] = {}
+    for r in _rows(samples_tsv):
+        lid = by_name.get((r.get("Run_Name") or "").strip())
+        if lid is None:
+            continue
+        status = (r.get("qc_status") or "").strip().upper()
+        failed = (r.get("failed_checks") or "").strip()
+        out[lid] = {"library": f"L{lid}", "qc_status": status if status in STATUSES else "NA",
+                    "status_reason": f"failed: {failed}"[:500] if failed else None, "checks": []}
+    for c in _rows(checks_tsv):
+        lid = by_name.get((c.get("Run_Name") or "").strip())
+        if lid not in out:
+            continue
+        status = (c.get("status") or "").strip().upper()
+        check = {"check": c.get("check", "").strip(), "status": status if status in STATUSES else "NA",
+                 "observed": (c.get("observed") or "")[:300] or None, "expected": (c.get("expected") or "")[:300] or None,
+                 "reason": (c.get("detail") or "")[:500] or None}
+        if not check["check"]:
+            continue
+        out[lid]["checks"].append(check)
+        if check["check"] == QUICK_QC_IDENTITY and identity_check != QUICK_QC_IDENTITY:
+            out[lid]["checks"].append({"check": identity_check,
+                                       "status": status if status in ("PASS", "FAIL") else "NA",
+                                       "observed": check["observed"], "expected": check["expected"],
+                                       "reason": f"from quick-qc {QUICK_QC_IDENTITY} ({status or 'none'})"})
+    for lid, r in out.items():
+        if metrics and metrics.get(lid):
+            r["metrics"] = metrics_for(metrics[lid])
+        r["checks"] = r["checks"][:100]
+    return out

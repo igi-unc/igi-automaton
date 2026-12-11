@@ -45,6 +45,8 @@
       "properties": {
         "runner": {"$ref": "urn:igi-automaton:contracts:common#/$defs/runner_name"},
         "raft_workflow": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{1,63}$"},
+        "raft_input": {"description": "RAFT -i: the input data the workflow starts from, e.g. multi or fastqs.", "type": "string", "pattern": "^[a-z][a-z0-9_-]{1,31}$"},
+        "raft_workflow_profile": {"description": "RAFT --workflow-profile. Default standard.", "type": "string", "pattern": "^[a-z][a-z0-9_-]{1,31}$"},
         "version": {"$ref": "urn:igi-automaton:contracts:common#/$defs/workflow_version"},
         "trigger": {"enum": ["on_confirmation", "rule"]},
         "requires": {

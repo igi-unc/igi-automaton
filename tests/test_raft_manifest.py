@@ -31,6 +31,20 @@ def test_example_spec_builds_a_manifest():
     assert rows[0]["File_Prefix"] == "lib1"
 
 
+def test_hla_alleles_go_on_every_row():
+    from igi_automaton import contracts
+    spec = json.loads((CONTRACTS / "examples" / "run_spec" / "lens_p105.json").read_text())
+    six = ["HLA-A*02:01", "HLA-A*24:02", "HLA-B*07:02", "HLA-B*44:02", "HLA-C*05:01", "HLA-C*07:02"]
+    spec["hla_alleles"] = six
+    contracts.validate("run_spec", spec)
+    lines = rm.build(spec).splitlines()
+    assert lines[0].split("\t") == rm.COLUMNS + ["Alleles"]
+    assert {ln.split("\t")[-1] for ln in lines[1:]} == {",".join(six)}
+    spec["hla_alleles"] = six[:5]
+    with pytest.raises(Exception):
+        contracts.validate("run_spec", spec)
+
+
 def test_two_libraries_of_one_type_get_distinct_run_names():
     libs = [{"library_id": 7, "library_type": "ar-rna-tumor"}, {"library_id": 9, "library_type": "ar-rna-tumor"},
             {"library_id": 3, "library_type": "ad-wes-tumor"}]

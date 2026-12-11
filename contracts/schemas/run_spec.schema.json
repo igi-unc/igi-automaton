@@ -53,6 +53,11 @@
         }
       }
     },
+    "hla_alleles": {
+      "description": "The participant's class I HLA genotype as recorded in the LIMS (two each of HLA-A, -B and -C, two-field), for RAFT's manifest Alleles column. Absent when none is recorded: the workflow types HLA from the reads.",
+      "type": "array", "minItems": 6, "maxItems": 6,
+      "items": {"type": "string", "pattern": "^HLA-[ABC]\\*[0-9]{2,3}:[0-9]{2,3}$"}
+    },
     "workflows_uri": {"$ref": "urn:igi-automaton:contracts:common#/$defs/gcs_prefix"},
     "results_uri": {"$ref": "urn:igi-automaton:contracts:common#/$defs/gcs_prefix"},
     "params": {"type": "object"},

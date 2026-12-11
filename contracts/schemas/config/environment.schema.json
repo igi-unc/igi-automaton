@@ -238,6 +238,49 @@
         "worker": {
           "type": "string",
           "pattern": "^[a-z0-9.-]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$"
+        },
+        "runner_raft": {
+          "description": "The RAFT runner (WP6): the Batch head job's image.",
+          "type": "string",
+          "pattern": "^[a-z0-9.-]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "batch": {
+      "description": "Where runs execute on Google Batch (WP6). Head jobs and their task jobs use this network. Task VMs pull container images and the head job clones RAFT modules from gitlab.com, so the subnet needs outbound access (Cloud NAT) unless every image is mirrored. Omit to use the project's default network.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "network": {
+          "type": "string",
+          "pattern": "^projects/[a-z0-9-]+/global/networks/[a-z0-9-]+$"
+        },
+        "subnetwork": {
+          "type": "string",
+          "pattern": "^projects/[a-z0-9-]+/regions/[a-z0-9-]+/subnetworks/[a-z0-9-]+$"
+        },
+        "use_private_address": {
+          "description": "VMs get no external IP. Default true.",
+          "type": "boolean"
+        },
+        "spot_tasks": {
+          "description": "Task jobs run on spot VMs; the head job never does. Default true.",
+          "type": "boolean"
+        },
+        "head_machine_type": {
+          "description": "Default e2-standard-2.",
+          "type": "string",
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "max_task_cpus": {
+          "description": "Largest CPU request a task may make (RAFT --max-cpus).",
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_task_memory_gb": {
+          "description": "Largest memory request a task may make (RAFT --max-mem).",
+          "type": "integer",
+          "minimum": 1
         }
       }
     }

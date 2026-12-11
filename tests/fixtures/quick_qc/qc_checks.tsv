@@ -1,0 +1,17 @@
+Dataset	Patient_Name	Run_Name	check	status	observed	expected	detail
+IGI	P105	ar-rna-tumor	manifest.consistency	PASS			
+IGI	P105	ar-rna-tumor	inputs.resolved	PASS	paired, 2 file(s)		
+IGI	P105	ar-rna-tumor	inputs.integrity	PASS	OK	OK	
+IGI	P105	ar-rna-tumor	inputs.mate_names	PASS	0/1000000 mismatched	R1/R2 names agree	
+IGI	P105	ar-rna-tumor	reads.type	PASS	150 bp median	short-read	
+IGI	P105	ar-rna-tumor	reads.depth	PASS	4,000,000 reads	>= 1,000,000	
+IGI	P105	ar-rna-tumor	reads.platform	PASS	short	Illumina	
+IGI	P105	ar-rna-tumor	reads.quality	PASS	100.0% reads mean Q>=20	>= 80.0%	
+IGI	P105	ar-rna-tumor	reads.duplication	NA	0.1% projected at 2,000,000 pairs (0.1% in the 1,000,000-pair subsample)		informational (RNA duplicates follow expression)
+IGI	P105	ar-rna-tumor	reads.coverage	FAIL	2,000,000 fragments	>= 20,000,000	too shallow for expression and RNA variant evidence
+IGI	P105	ar-rna-tumor	species	PASS	human 100.0%, mouse 0.0%, dog 0.0%	human	
+IGI	P105	ar-rna-tumor	assay.molecule	PASS	36.4% reads span an annotated intron	RNA (>= 5.0%)	
+IGI	P105	ar-rna-tumor	info.strandedness	NA	51.9% of spliced reads sense to the gene		informational
+IGI	P105	ar-rna-tumor	identity.patient	WARN	no somalier profile		identity could not be measured
+IGI	P105	ar-rna-tumor	identity.tumor_normal	NA	allelic imbalance on 1q +0.09		het sites from this library only (weaker); 310 sites; informational (allele-specific expression also skews RNA)
+IGI	P105	ar-rna-tumor	identity.sex	NA	female (5 chrY-gene vs 889 XIST reads)	no DNA sex	informational

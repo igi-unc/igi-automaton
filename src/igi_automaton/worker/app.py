@@ -15,6 +15,7 @@ from flask import Flask, jsonify, request
 
 from .. import contracts
 from .ingest import Ingest
+from .runs import Runs
 from .lims import Lims, LimsError, http_send
 from .settings import Settings
 from .storage import GcsStorage
@@ -22,7 +23,12 @@ from .storage import GcsStorage
 log = logging.getLogger("igi.worker")
 
 
-def create_app(settings: Settings | None = None, ingest: Ingest | None = None) -> Flask:
+def create_app(settings: Settings | None = None, ingest: Ingest | None = None, runs: Runs | None = None) -> Flask:
+    if not logging.getLogger("igi").handlers:      # gunicorn leaves the root logger at WARNING: keep the INFO lines
+        h = logging.StreamHandler()
+        h.setFormatter(logging.Formatter("%(levelname)s %(name)s %(message)s"))
+        logging.getLogger("igi").addHandler(h)
+        logging.getLogger("igi").setLevel(logging.INFO)
     app = Flask(__name__)
     state: dict = {}
 
@@ -33,6 +39,17 @@ def create_app(settings: Settings | None = None, ingest: Ingest | None = None) -
             s = settings or Settings.from_env()
             state["ingest"] = Ingest(s, Lims(http_send(s.lims_url, s.lims_token)), GcsStorage())
         return state["ingest"]
+
+    def get_runs() -> Runs:
+        if runs is not None:
+            return runs
+        if "runs" not in state:
+            from ..gcs import Gcs
+            from .batch import Batch
+            s = settings or Settings.from_env()
+            state["runs"] = Runs(s, Lims(http_send(s.lims_url, s.lims_token)), Gcs(),
+                                 Batch(s.environment["gcp"]["project_id"], s.environment["gcp"]["region"]))
+        return state["runs"]
 
     @app.post("/events/storage")
     def storage_event():
@@ -54,7 +71,9 @@ def create_app(settings: Settings | None = None, ingest: Ingest | None = None) -
 
     @app.post("/events/batch")
     def batch_event():
-        return "", 204                             # runs arrive in WP5
+        # A wake-up only: the state is read from the Batch API, never from the message (contracts/README.md).
+        out = get_runs().tick()
+        return jsonify({"progressed": out.progressed, "succeeded": out.succeeded, "failed": out.failed}), 200
 
     @app.post("/tick")
     def tick():
@@ -65,6 +84,9 @@ def create_app(settings: Settings | None = None, ingest: Ingest | None = None) -
             summary["deliveries"] += 1
             summary["promoted"] += len(out.promoted)
             summary["tasks"] += len(out.tasks)
+        r = get_runs().tick()
+        summary.update({"runs_queued": r.queued, "runs_launched": r.launched, "runs_progressed": r.progressed,
+                        "runs_succeeded": r.succeeded, "runs_failed": r.failed, "run_problems": len(r.problems)})
         log.info("tick %s", json.dumps(summary))
         return jsonify(summary), 200
 

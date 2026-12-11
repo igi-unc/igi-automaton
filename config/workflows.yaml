@@ -15,6 +15,7 @@ workflows:
   qc:
     runner: raft
     raft_workflow: qc
+    raft_input: multi
     version: 1.0.0-dev
     trigger: on_confirmation
     auto: true
@@ -33,6 +34,20 @@ workflows:
     on_duplicate_type: task                # open decision 7
     quiet_minutes: 20
     auto: true
+
+  # RNA quantification (STAR + Salmon). Started by a person from the LIMS (auto: false) on an
+  # eligible RNA library; the first workflow after QC in the thin slice (WP4-WP6).
+  rna_quant:
+    runner: raft
+    raft_workflow: rna-alns-transcript-counts
+    raft_input: fastqs
+    version: 1.0.0-dev
+    trigger: rule
+    requires:
+      - any_of: [ar-rna-tumor]
+    include: required_only
+    quiet_minutes: 0
+    auto: false
 
 limits:
   max_concurrent_runs: 5

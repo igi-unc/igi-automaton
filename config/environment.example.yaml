@@ -39,6 +39,15 @@ artifact_registry:
 
 # images:                          # by digest; omitted ones run a placeholder
 #   lims: us-east1-docker.pkg.dev/example-project/igi/lims@sha256:<64 hex>
+#   runner_raft: us-east1-docker.pkg.dev/example-project/igi/runner-raft@sha256:<64 hex>
+
+# batch:                           # where runs execute; the subnet needs Cloud NAT for image pulls
+#   network: projects/example-project/global/networks/example-net
+#   subnetwork: projects/example-project/regions/us-east1/subnetworks/example-subnet
+#   use_private_address: true
+#   spot_tasks: true
+#   max_task_cpus: 16
+#   max_task_memory_gb: 64
 
 vendors:
   - code: VND-A                    # invented code; the vendor's name stays out of every file

@@ -22,6 +22,10 @@ What one run does:
 3. Rewrites `_run/status.json` at least every minute: phase `engine`, task count, last line.
 4. On success, phase `summarizing`: copies the project's `outputs/` to `results_uri`, then writes
    `outputs.json` (URI, MD5, size, kind, library) and `versions.json`, and exits 0.
+5. Keeps the logs in `_run/logs/`, every 10 minutes while it runs and once more at the end, whether the run
+   succeeds or fails: `raft-console.log` (everything RAFT and Nextflow printed) and Nextflow's own files from the
+   project's `logs/` folder (`.nextflow.log`, trace, report, timeline, DAG). A failed task's `.command.log` and
+   `.command.err` stay in its work folder under `workflows_uri`; `.nextflow.log` names that folder.
 
 RAFT can hang on a dead gitlab.com connection before Nextflow starts; a setup that prints nothing for
 20 minutes is killed and retried (three attempts). The engine has a wall-clock limit (`IGI_RUN_HOURS`,

@@ -1,4 +1,4 @@
-"""The RAFT runner (build spec, Runner interface and RAFT runner): one run spec in, status and
+"""The RAFT runner (build spec, Runner interface and RAFT runner): one run spec in; status, logs and
 outputs out, in <results_uri>_run/. It never calls the LIMS or Slack.
 
     igi-raft-runner --spec gs://<results>/<participant>/<workflow>/<run_id>/_run/run_spec.json
@@ -175,7 +175,7 @@ def failure_message(tail: list[str]) -> str:
 
 
 def watch(proc, status: Status, deadline: float, silence_minutes: float, clock=time.monotonic,
-          trace_dir: Path | None = None) -> dict:
+          trace_dir: Path | None = None, console: list[str] | None = None) -> dict:
     """Read RAFT's output; count tasks for the status file. Returns {result, completed, failed, cached,
     started_engine, last, tail}: result is SUCCESS, FAILED, silent (no output before Nextflow started) or timeout."""
     out = {"result": None, "completed": 0, "failed": 0, "cached": 0, "submitted": 0, "stored": 0,
@@ -205,6 +205,8 @@ def watch(proc, status: Status, deadline: float, silence_minutes: float, clock=t
             line = lines[seen]
             seen += 1
             sys.stdout.write(line + "\n")
+            if console is not None and len(console) < CONSOLE_MAX_LINES:
+                console.append(line)
             if line.strip():
                 out["last"] = line[-300:]
                 out["tail"] = (out["tail"] + [line])[-40:]
@@ -317,6 +319,32 @@ def save_session(gcs, session_uri: str, home: Path) -> None:
             log.warning("could not save the Nextflow session id", exc_info=True)
 
 
+CONSOLE_MAX_LINES = 500_000
+LOG_SAVE_MINUTES = 10                 # while running, so a long run's logs can be read before it ends
+LOG_MAX_BYTES = 64 << 20
+
+
+def save_logs(gcs, logs_uri: str, proj: Path, console: list[str]) -> None:
+    """Keep the run's logs with its results: RAFT's console output and everything Nextflow wrote under the
+    project's logs/ (.nextflow.log, trace, report, timeline, DAG). The VM and its disk go when the job ends."""
+    try:
+        gcs.write_text(join(logs_uri, "raft-console.log"), "\n".join(list(console)) + "\n")
+    except Exception:
+        log.warning("could not save the console log", exc_info=True)
+    root = proj / "logs"
+    if not root.is_dir():
+        return
+    for f in sorted(root.rglob("*")):
+        if not f.is_file() or f.stat().st_size > LOG_MAX_BYTES:
+            continue
+        rel = f.relative_to(root).as_posix()
+        ctype = "text/html" if f.suffix == ".html" else "text/plain"
+        try:
+            gcs.write_text(join(logs_uri, rel), f.read_text(errors="replace"), content_type=ctype)
+        except Exception:
+            log.warning("could not save log %s", rel, exc_info=True)
+
+
 def resume_args(gcs, session_uri: str, run_id: str = "r-000000", clock=time.time) -> list[str]:
     """RAFT's own -resume needs .nextflow/history in the project folder, which a fresh VM lacks, and restoring it
     there makes RAFT refuse to set the project up ('existing project'). So name the session instead:
@@ -399,51 +427,63 @@ def _run(spec, wf, env, gcs, status, run_dir, popen, home) -> int:
 
     def start(cmd):
         return popen(cmd, cwd=home, env=penv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
-    for attempt in range(1, SETUP_ATTEMPTS + 1):
-        if proj.exists():                           # a half-made local project refuses setup flags
-            subprocess.run(["rm", "-rf", str(proj)], check=False)
-        status.set("running", phase="engine", message=f"RAFT setup (attempt {attempt})")
-        proc = start(setup_command(spec, wf, env, manifest, fastqs_uri))
-        seen = watch(proc, status, deadline, SETUP_SILENCE_MINUTES)
-        if seen["result"] != "silent":
-            break
-        log.warning("RAFT printed nothing for %d minutes during setup; retrying", SETUP_SILENCE_MINUTES)
-    if seen["result"] is not None or proc.wait() != 0 or not proj.is_dir():
-        code = {"timeout": "run_timeout", "silent": "setup_stalled"}.get(seen["result"], "engine_failed")
-        status.set("failed", code=code, message=failure_message(seen["tail"]) if seen["tail"] else "RAFT setup failed")
-        return 1
-    status.set("running", phase="engine", message="starting Nextflow" + (" (resuming)" if resume else ""))
-    proc = start(run_command(spec, env, fastqs_uri, resume))
-    seen = watch(proc, status, deadline, SETUP_SILENCE_MINUTES, trace_dir=proj / "logs")
-    save_session(gcs, session_uri, home)
-    session = last_session_status(home)
-    ok = proc.wait() == 0 and seen["result"] in (None, "SUCCESS") and (
-        session == "OK" or (session is None and seen.get("nextflow_ok")))
-    if proc.wait() == 0 and seen["result"] is None and session != "OK":
-        log.warning("RAFT exited 0 but the last Nextflow session is %s", session)
-    if not ok:
-        code = {"timeout": "run_timeout", "silent": "setup_stalled"}.get(seen["result"], "engine_failed")
-        status.set("failed", code=code, message=failure_message(seen["tail"]),
-                   tasks_completed=seen["completed"] + seen["cached"], tasks_cached=seen["cached"])
-        return 1
-    # 4. publish
-    status.set("running", phase="summarizing", message="copying results")
-    outputs_uri = join(spec["workflows_uri"], "projects", project_id(spec), "outputs") + "/"
-    files = publish(gcs, spec, names, outputs_uri)
-    if not files:
-        status.set("failed", code="no_outputs", message="the workflow finished but published no files")
-        return 1
-    gcs.write_json(join(run_dir, "outputs.json"), {"schema_version": 1, "run_id": spec["run_id"], "files": files})
-    nf = ""
+    console: list[str] = []
+    logs_uri = join(run_dir, "logs") + "/"
+    done = threading.Event()
+
+    def save_now_and_then():
+        while not done.wait(LOG_SAVE_MINUTES * 60):
+            save_logs(gcs, logs_uri, proj, console)
+    threading.Thread(target=save_now_and_then, daemon=True).start()
     try:
-        nf = subprocess.run(["nextflow", "-version"], capture_output=True, text=True, timeout=120, env=penv).stdout
-        nf = (re.search(r"version (\S+)", nf) or [None, ""])[1]
-    except Exception:
-        pass
-    gcs.write_json(join(run_dir, "versions.json"), versions(spec, wf, env, nf))
-    status.set("succeeded", phase="summarizing", message=f"{len(files)} files published",
-               tasks_completed=seen["completed"] + seen["cached"], tasks_cached=seen["cached"])
-    return 0
+        for attempt in range(1, SETUP_ATTEMPTS + 1):
+            if proj.exists():                           # a half-made local project refuses setup flags
+                subprocess.run(["rm", "-rf", str(proj)], check=False)
+            status.set("running", phase="engine", message=f"RAFT setup (attempt {attempt})")
+            proc = start(setup_command(spec, wf, env, manifest, fastqs_uri))
+            seen = watch(proc, status, deadline, SETUP_SILENCE_MINUTES, console=console)
+            if seen["result"] != "silent":
+                break
+            log.warning("RAFT printed nothing for %d minutes during setup; retrying", SETUP_SILENCE_MINUTES)
+        if seen["result"] is not None or proc.wait() != 0 or not proj.is_dir():
+            code = {"timeout": "run_timeout", "silent": "setup_stalled"}.get(seen["result"], "engine_failed")
+            status.set("failed", code=code, message=failure_message(seen["tail"]) if seen["tail"] else "RAFT setup failed")
+            return 1
+        status.set("running", phase="engine", message="starting Nextflow" + (" (resuming)" if resume else ""))
+        proc = start(run_command(spec, env, fastqs_uri, resume))
+        seen = watch(proc, status, deadline, SETUP_SILENCE_MINUTES, trace_dir=proj / "logs", console=console)
+        save_session(gcs, session_uri, home)
+        session = last_session_status(home)
+        ok = proc.wait() == 0 and seen["result"] in (None, "SUCCESS") and (
+            session == "OK" or (session is None and seen.get("nextflow_ok")))
+        if proc.wait() == 0 and seen["result"] is None and session != "OK":
+            log.warning("RAFT exited 0 but the last Nextflow session is %s", session)
+        if not ok:
+            code = {"timeout": "run_timeout", "silent": "setup_stalled"}.get(seen["result"], "engine_failed")
+            status.set("failed", code=code, message=failure_message(seen["tail"]),
+                       tasks_completed=seen["completed"] + seen["cached"], tasks_cached=seen["cached"])
+            return 1
+        # 4. publish
+        status.set("running", phase="summarizing", message="copying results")
+        outputs_uri = join(spec["workflows_uri"], "projects", project_id(spec), "outputs") + "/"
+        files = publish(gcs, spec, names, outputs_uri)
+        if not files:
+            status.set("failed", code="no_outputs", message="the workflow finished but published no files")
+            return 1
+        gcs.write_json(join(run_dir, "outputs.json"), {"schema_version": 1, "run_id": spec["run_id"], "files": files})
+        nf = ""
+        try:
+            nf = subprocess.run(["nextflow", "-version"], capture_output=True, text=True, timeout=120, env=penv).stdout
+            nf = (re.search(r"version (\S+)", nf) or [None, ""])[1]
+        except Exception:
+            pass
+        gcs.write_json(join(run_dir, "versions.json"), versions(spec, wf, env, nf))
+        status.set("succeeded", phase="summarizing", message=f"{len(files)} files published",
+                   tasks_completed=seen["completed"] + seen["cached"], tasks_cached=seen["cached"])
+        return 0
+    finally:
+        done.set()
+        save_logs(gcs, logs_uri, proj, console)
 
 
 def main(argv=None) -> int:

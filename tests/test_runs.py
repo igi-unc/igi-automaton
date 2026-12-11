@@ -161,6 +161,11 @@ def test_runner_publishes_outputs_and_status(tmp_path, monkeypatch):
     versions = gcs.read_json(run_dir + "versions.json")
     contracts.validate("run_versions", versions)
     assert versions["engine"]["version"] == "26.04.6" and versions["runner_image"] == IMAGE
+    # logs kept with the run: RAFT's console and Nextflow's logs/ folder
+    logs = run_dir + "logs/"
+    console = gcs.read_text(logs + "raft-console.log")
+    assert "Module setup complete" in console and "[dc/4bc580] Submitted process" in console
+    assert logs + "trace-20261210.txt" in gcs.objects and logs + ".nextflow/history" in gcs.objects
 
 
 def test_runner_trusts_nextflow_history_not_raft_exit_code(tmp_path, monkeypatch):
@@ -171,6 +176,7 @@ def test_runner_trusts_nextflow_history_not_raft_exit_code(tmp_path, monkeypatch
     st = gcs.read_json(s["results_uri"] + "_run/status.json")
     assert st["state"] == "failed" and st["detail"]["code"] == "engine_failed"
     assert gcs.read_json(s["results_uri"] + "_run/outputs.json") is None
+    assert "[29/745eef]" in gcs.read_text(s["results_uri"] + "_run/logs/raft-console.log")  # failures keep logs too
 
 
 def test_runner_reports_an_engine_failure(tmp_path):

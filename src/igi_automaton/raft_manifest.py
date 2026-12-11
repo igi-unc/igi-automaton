@@ -1,0 +1,70 @@
+"""RAFT manifests from run specs (WP6), shared by the runner and the worker.
+
+One manifest row per library. Run_Name is the library type, whose prefix (ad, nd, ar) RAFT reads
+as tumor/normal and DNA/RNA; a second library of one type in the same run gets ``-l<library id>``.
+The worker uses the same mapping to read results back per library. Dataset is fixed, so file
+staging paths never carry a sample ID.
+"""
+from __future__ import annotations
+
+import posixpath
+import re
+
+from . import contracts
+
+DATASET = "IGI"
+COLUMNS = ["Patient_Name", "Dataset", "Run_Name", "File_Prefix", "Sequencing_Method", "Normal", "Group",
+           "Platform", "Read_Type", "Sample_Type"]
+SEQUENCING_METHOD = {"WES": "WES", "WGS": "WGS", "RNASEQ": "RNA-Seq", "SCRNA": "scRNA-Seq", "SCVDJ": "scTCR-Seq"}
+PLATFORM = {"ILM": "Illumina", "ONT": "ONT", "PCB": "PacBio"}
+_FASTQ = re.compile(r"\.(fastq|fq)\.gz$", re.I)
+
+
+def run_names(libraries: list[dict]) -> dict[int, str]:
+    """{library_id: Run_Name}."""
+    counts: dict[str, int] = {}
+    for lib in libraries:
+        counts[lib["library_type"]] = counts.get(lib["library_type"], 0) + 1
+    return {lib["library_id"]: lib["library_type"] if counts[lib["library_type"]] == 1
+            else f"{lib['library_type']}-l{lib['library_id']}" for lib in libraries}
+
+
+def file_prefix(basenames: list[str]) -> str:
+    """RAFT's File_Prefix: paired reads share everything before the read part
+    (SQ00009_S1_L001_R1_001.fastq.gz -> SQ00009_S1_L001); one FASTQ drops its extension; a BAM keeps
+    its whole name, as RAFT expects."""
+    names = sorted(basenames)
+    if len(names) == 1:
+        return _FASTQ.sub("", names[0])
+    common = posixpath.commonprefix(names)
+    cut = max(common.rfind("_"), common.rfind("."), common.rfind("-"))
+    if cut <= 0:
+        raise ValueError("the files of one library share no name prefix")
+    return common[:cut]
+
+
+def staged_name(library: dict, uri: str) -> str:
+    """The file's name in RAFT's FASTQ folder. Original names keep File_Prefix working; two libraries
+    whose files share a name would collide, so each name must be unique within a run."""
+    return posixpath.basename(uri)
+
+
+def build(spec: dict, types: dict[str, dict] | None = None) -> str:
+    types = types or {t["code"]: t for t in contracts.library_types()}
+    names = run_names(spec["libraries"])
+    seen: set[str] = set()
+    rows = ["\t".join(COLUMNS)]
+    for lib in spec["libraries"]:
+        t = types[lib["library_type"]]
+        basenames = [staged_name(lib, f["uri"]) for f in lib["files"]]
+        for b in basenames:
+            if b in seen:
+                raise ValueError("two libraries in one run have files with the same name")
+            seen.add(b)
+        row = {"Patient_Name": spec["participant"], "Dataset": DATASET, "Run_Name": names[lib["library_id"]],
+               "File_Prefix": file_prefix(basenames), "Sequencing_Method": SEQUENCING_METHOD[t["assay"]],
+               "Normal": "TRUE" if t["role"] == "N" else "FALSE", "Group": "T0", "Platform": PLATFORM[t["platform"]],
+               "Read_Type": "short-read" if t["platform"] == "ILM" else "long-read",
+               "Sample_Type": "normal" if t["role"] == "N" else "tumor"}
+        rows.append("\t".join(row[c] for c in COLUMNS))
+    return "\n".join(rows) + "\n"

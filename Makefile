@@ -29,7 +29,7 @@ help:
 venv:
 	$(PY) -m venv $(VENV)
 	$(BIN)/pip install -q --upgrade pip
-	$(BIN)/pip install -q -e ".[dev]"
+	$(BIN)/pip install -q -e ".[dev,worker]"
 
 hooks: venv
 	$(BIN)/pre-commit install

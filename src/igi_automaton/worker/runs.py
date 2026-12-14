@@ -15,6 +15,8 @@ Logs carry run ids and counts, never file names.
 """
 from __future__ import annotations
 
+import re
+
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -66,8 +68,24 @@ class Runs:
         return [n for n, w in self.wfs.items() if w["trigger"] == "on_confirmation" and w.get("auto", True)]
 
     def uris(self, run: dict) -> tuple[str, str]:
+        """workflows_uri is the run's RAFT project, <workflows bucket>/projects/<project id>/, named by the run id.
+        A retry (same idempotency key, attempt > 1) resumes in the project of the attempt before it, unless it was
+        asked to start from scratch (fresh); a run that supersedes another reuses that one's. The engine then
+        resumes in the same work directory."""
         b = self.s.buckets
-        workflows = f"gs://{b['workflows']}/{self.wfs[run['workflow']]['runner']}/{run['workflow']}/{run['participant']}/"
+        workflows = f"gs://{b['workflows']}/projects/{run['run_id']}/"
+        if run.get("fresh"):
+            pass
+        elif (run.get("attempt") or 1) > 1 or run.get("supersedes"):
+            key, attempt = run.get("idempotency_key"), run.get("attempt") or 1
+            others = self.lims.runs(workflow=run["workflow"], participant=run["participant"])
+            earlier = [r for r in others if key and r.get("idempotency_key") == key and (r.get("attempt") or 1) < attempt]
+            earlier.sort(key=lambda r: r.get("attempt") or 1, reverse=True)
+            earlier = earlier[:1] + [r for r in others if run.get("supersedes") and r["run_id"] == run["supersedes"]]
+            for prev in earlier:
+                if re.match(rf"^gs://{re.escape(b['workflows'])}/projects/[^/]+/$", prev.get("workflows_uri") or ""):
+                    workflows = prev["workflows_uri"]
+                    break
         results = f"gs://{b['results']}/{run['participant']}/{run['workflow']}/{run['run_id']}/"
         return workflows, results
 

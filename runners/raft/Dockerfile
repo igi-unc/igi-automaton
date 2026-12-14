@@ -1,11 +1,14 @@
 # The RAFT runner (WP6): the Google Batch head job of every RAFT run. Build from the repository root:
 #   docker build -f runners/raft/Dockerfile -t igi-runner-raft .
-# RAFT ships no runner image in 1.5.3 (the build spec expected containers/raft-runner/Dockerfile), so this
-# one is ours: RAFT from PyPI at a pinned version, the Nextflow it requires, gsutil, and this package.
+# RAFT ships no runner image (the build spec expected containers/raft-runner/Dockerfile), so this one is ours:
+# RAFT from its repository at a pinned commit, the Nextflow it requires, gsutil, and this package.
 FROM python:3.11-slim-bookworm
 
-ARG RAFT_VERSION=1.5.3
-# RAFT 1.5.3 requires Nextflow 26.04.6 (raft/utils.py RAFT_REQUIRED_NEXTFLOW_VERSION) and sets NXF_VER to it.
+# RAFT 1.5.4-dev at the commit that reads FASTQs and BAMs in place (--fastqs-in-place, --bams-bucket); the
+# runner passes both, so an older RAFT will not do.
+ARG RAFT_REPO=https://gitlab.com/reproducible-analyses-framework-and-tools/raft.git
+ARG RAFT_COMMIT=6c6bc115d8033735e878f47a3aae059696b6e186
+# RAFT 1.5.4-dev requires Nextflow 26.04.6 (raft/utils.py RAFT_REQUIRED_NEXTFLOW_VERSION) and sets NXF_VER to it.
 ARG NEXTFLOW_VERSION=26.04.6
 ARG NF_GOOGLE_VERSION=1.27.3
 # RAFT checks for Apptainer, wget and bzip2 before every command (raft/__main__.py check_system_dependencies).
@@ -34,7 +37,7 @@ RUN apt-get update \
 
 # RAFT pulls in the PyPI `nextflow` 23.10 wrapper, which cannot launch Nextflow 26 ("exec: --: invalid
 # option"): remove it, then install the real launcher (the -dist build carries its own runtime).
-RUN pip install "reproducible-analyses-framework-and-tools==${RAFT_VERSION}" \
+RUN pip install "reproducible-analyses-framework-and-tools @ git+${RAFT_REPO}@${RAFT_COMMIT}" \
  && rm -f "$(command -v nextflow)" \
  && curl -fsSL -o /usr/local/bin/nextflow \
       "https://github.com/nextflow-io/nextflow/releases/download/v${NEXTFLOW_VERSION}/nextflow-${NEXTFLOW_VERSION}-dist" \

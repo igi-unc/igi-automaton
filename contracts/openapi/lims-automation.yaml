@@ -571,6 +571,34 @@ paths:
         '400': {$ref: '#/components/responses/Invalid'}
         '401': {$ref: '#/components/responses/Unauthorized'}
 
+    get:
+      operationId: listNotifications
+      x-addition: true
+      summary: Notices waiting to be posted.
+      description: |
+        Some notices are recorded by the LIMS itself when a person acts (task_assigned, task_ping), so no
+        worker claimed them. The worker lists claimed notices, posts each one older than a minute, and
+        reports it with PATCH like its own. Until Slack is set up they stay claimed and the LIMS shows them
+        as waiting.
+      parameters:
+        - name: state
+          in: query
+          required: true
+          schema: {const: claimed}
+      responses:
+        '200':
+          description: Claimed notices, oldest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [notifications]
+                properties:
+                  notifications:
+                    type: array
+                    items: {$ref: '#/components/schemas/Notification'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
   /api/notifications/{notification_id}:
     parameters:
       - name: notification_id
@@ -952,6 +980,11 @@ components:
           type: array
           items: {$ref: '#/components/schemas/BypassId'}
         cancel_requested: {type: boolean}
+        fresh:
+          description: >-
+            A retry asked to start from scratch: its own engine project, nothing reused. Otherwise a retry
+            resumes in the project of the attempt before it. Absent from LIMS versions before it; read as false.
+          type: boolean
         flagged:
           description: An input library was later withdrawn or blocked.
           type: boolean
@@ -1020,7 +1053,7 @@ components:
 
     Task:
       type: object
-      required: [task_id, kind, subject, dedupe_key, state, assignees, created, closed, reminders_sent, last_reminded_at]
+      required: [task_id, kind, subject, dedupe_key, state, assignees, owner, snoozed_until, created, closed, reminders_sent, last_reminded_at]
       properties:
         task_id: {$ref: '#/components/schemas/TaskId'}
         kind: {$ref: '#/components/schemas/TaskKind'}
@@ -1031,6 +1064,12 @@ components:
           description: LIMS usernames resolved from the assignee roles.
           type: array
           items: {type: string}
+        owner:
+          description: The LIMS username a person assigned the task to, or null. Reminders mention the owner when set.
+          oneOf: [{type: string}, {type: 'null'}]
+        snoozed_until:
+          description: A person snoozed the task until this time. Send no reminder before it; the task stays open.
+          oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]
         created: {$ref: '#/components/schemas/Timestamp'}
         closed: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
         reminders_sent: {type: integer, minimum: 0}

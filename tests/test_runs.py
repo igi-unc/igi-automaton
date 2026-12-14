@@ -48,7 +48,7 @@ def spec(**over):
          "libraries": [{"library_id": 9, "lims_number": "000087", "library_type": "ar-rna-tumor", "output_id": "SQ00009",
                         "files": [{"uri": f"gs://{DATA}/deliveries/d-0001/SQ00009_S1_L001_R{i}_001.fastq.gz", "md5": MD5}
                                   for i in (1, 2)]}],
-         "workflows_uri": f"gs://{WF}/raft/qc/P105/", "results_uri": f"gs://{RES}/P105/qc/r-000001/",
+         "workflows_uri": f"gs://{WF}/projects/r-000001/", "results_uri": f"gs://{RES}/P105/qc/r-000001/",
          "params": {}, "bypasses": []}
     s.update(over)
     return s
@@ -92,7 +92,7 @@ def runner_world(tmp_path, lines, code=0, publish=True, trace=("COMPLETED",) * 2
     spec_uri = s["results_uri"] + "_run/run_spec.json"
     gcs.write_json(spec_uri, s)
     (tmp_path / ".raft.cfg").write_text("{}")             # skip `raft setup -d`
-    out = f"{s['workflows_uri']}projects/igi-p105-qc/outputs/qc/"
+    out = f"{s['workflows_uri']}outputs/qc/"
 
     def write_outputs():
         if publish:
@@ -103,9 +103,9 @@ def runner_world(tmp_path, lines, code=0, publish=True, trace=("COMPLETED",) * 2
     def popen(cmd, **kw):
         calls.append((cmd, kw.get("env")))
         if "--setup-only" in cmd:                                   # step 1 makes the local project
-            (tmp_path / "projects" / "igi-p105-qc" / "workflow").mkdir(parents=True, exist_ok=True)
+            (tmp_path / "projects" / "r-000001" / "workflow").mkdir(parents=True, exist_ok=True)
             return FakeProc(["Module setup complete. Configured modules and dependencies are ready."])
-        logs = tmp_path / "projects" / "igi-p105-qc" / "logs"       # the trace RAFT's -with-trace leaves
+        logs = tmp_path / "projects" / "r-000001" / "logs"       # the trace RAFT's -with-trace leaves
         logs.mkdir(parents=True, exist_ok=True)
         rows = ["task_id\thash\tnative_id\tname\tstatus\texit"] + \
                [f"{i}\tab/12345{i}\tj{i}\tt{i}\t{st}\t0" for i, st in enumerate(trace)]
@@ -135,13 +135,14 @@ def test_runner_publishes_outputs_and_status(tmp_path, monkeypatch):
     cmd, penv = calls[0]
     assert penv["NXF_ANSI_LOG"] == "false" and cmd[-1] == "--setup-only"
     run_cmd = calls[1][0]
-    assert run_cmd[:4] == ["raft", "run", "-p", "igi-p105-qc"] and "-w" not in run_cmd and "-i" not in run_cmd
-    assert "--project-bucket" in run_cmd and "--setup-only" not in run_cmd
-    assert cmd[:5] == ["raft", "run", "-p", "igi-p105-qc", "-w"] and "--fastqs-bucket" in cmd and "-i" in cmd
-    assert cmd[cmd.index("--fastqs-bucket") + 1] == f"gs://{WF}/raft/qc/P105/fastqs"
+    assert run_cmd[:4] == ["raft", "run", "-p", "r-000001"] and "-w" not in run_cmd and "-i" not in run_cmd
+    assert run_cmd[run_cmd.index("--project-bucket") + 1] == f"gs://{WF}" and "--setup-only" not in run_cmd
+    assert cmd[:5] == ["raft", "run", "-p", "r-000001", "-w"] and "-i" in cmd
+    # the reads are read where they are: RAFT gets their folder, in place, and nothing is copied
+    assert cmd[cmd.index("--fastqs-bucket") + 1] == f"gs://{DATA}/deliveries/d-0001" and "--fastqs-in-place" in cmd
+    assert "--bams-bucket" not in cmd
+    assert not [u for u in gcs.objects if u.startswith(f"gs://{WF}/") and u.endswith(".fastq.gz")]
     assert "igi-run=r-000001" in cmd and "igi-participant=p105" in cmd
-    # reads staged next to the project under their original names
-    assert f"gs://{WF}/raft/qc/P105/fastqs/SQ00009_S1_L001_R1_001.fastq.gz" in gcs.objects
     manifest = (tmp_path / "igi.manifest").read_text()
     assert "P105\tIGI\tar-rna-tumor\tSQ00009_S1_L001\tRNA-Seq\tFALSE" in manifest
     profile = (tmp_path / ".nextflow" / "config").read_text()
@@ -166,6 +167,11 @@ def test_runner_publishes_outputs_and_status(tmp_path, monkeypatch):
     console = gcs.read_text(logs + "raft-console.log")
     assert "Module setup complete" in console and "[dc/4bc580] Submitted process" in console
     assert logs + "trace-20261210.txt" in gcs.objects and logs + ".nextflow/history" in gcs.objects
+    # the live view the LIMS run page shows: the console's tail and the trace's tasks, written once more at the end
+    live = gcs.read_json(run_dir + "live.json")
+    contracts.validate("run_live", live)
+    assert live["console"][-1] == console.rstrip("\n").split("\n")[-1] and live["console_lines"] == len(console.rstrip("\n").split("\n"))
+    assert live["task_counts"] == {"COMPLETED": 2, "CACHED": 17} and live["tasks"][0] == {"name": "t0", "status": "COMPLETED", "exit": "0"}
 
 
 def test_runner_trusts_nextflow_history_not_raft_exit_code(tmp_path, monkeypatch):
@@ -207,7 +213,7 @@ def test_runner_resumes_the_last_session_and_fixes_batch_python(tmp_path, monkey
     assert len(calls) == 2
     cmd, penv = calls[-1]
     assert cmd[-2] == "--no-resume" and re.fullmatch(rf"--nf-params=-resume {old} -name igi-r-000001-\d+", cmd[-1]) and penv["NXF_IGNORE_RESUME_HISTORY"] == "true"
-    assert not (tmp_path / "projects" / "igi-p105-qc" / "logs" / ".nextflow" / "history").read_text().count(old)
+    assert not (tmp_path / "projects" / "r-000001" / "logs" / ".nextflow" / "history").read_text().count(old)
     assert penv["CLOUDSDK_PYTHON"] != "/nonexistent/python3"
     assert gcs.read_text(sess).strip() == "9f8e7d6c-aaaa-bbbb-cccc-ddddeeeeffff"     # this run's session, for the next
 
@@ -231,13 +237,45 @@ def test_runner_without_a_saved_session_lets_raft_resume(tmp_path, monkeypatch):
     assert "--no-resume" not in cmd and "NXF_IGNORE_RESUME_HISTORY" not in penv
 
 
-def test_runner_refuses_a_read_whose_md5_differs(tmp_path):
+def test_runner_resumes_a_stopped_run_from_its_cache(tmp_path, monkeypatch):
+    """A cancelled run never saved its session id; its cloud cache folder names the session."""
+    monkeypatch.setattr(runner_raft.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": ""})())
     gcs, s, spec_uri, popen, env, calls = runner_world(tmp_path, OK_LINES)
-    bad = gcs.read_json(spec_uri)
-    bad["libraries"][0]["files"][0]["md5"] = "f" * 32
-    gcs.write_json(spec_uri, bad)
+    cache = s["workflows_uri"] + "nextflow-cache/"
+    big, small = "d2363082-6b07-437a-9166-7e0c7505db7f", "0f0e0d0c-0b0a-4909-8807-060504030201"
+    for i in range(3):
+        gcs.objects[f"{cache}{big}/{i:032x}"] = b"x"
+    gcs.objects[f"{cache}{small}/{0:032x}"] = b"x"
+    gcs.objects[f"{cache}not-a-session/x"] = b"x"
+    assert runner_raft.run(spec_uri, gcs=gcs, env=env, popen=popen, home=tmp_path) == 0
+    cmd, penv = calls[-1]
+    assert any(c.startswith(f"--nf-params=-resume {big} ") for c in cmd) and penv["NXF_IGNORE_RESUME_HISTORY"] == "true"
+
+
+def test_runner_refuses_a_prefix_that_would_pick_up_another_file(tmp_path):
+    """RAFT finds reads by name prefix under the folder: an index read, an ignored file or a later delivery that
+    starts with a library's prefix would silently become its input."""
+    gcs, s, spec_uri, popen, env, calls = runner_world(tmp_path, OK_LINES)
+    gcs.objects[f"gs://{DATA}/deliveries/d-0001/SQ00009_S1_L001_I1_001.fastq.gz"] = b""
     assert runner_raft.run(spec_uri, gcs=gcs, env=env, popen=popen, home=tmp_path) == 1
-    assert gcs.read_json(s["results_uri"] + "_run/status.json")["detail"]["code"] == "inputs_mismatch" and not calls
+    st = gcs.read_json(s["results_uri"] + "_run/status.json")["detail"]
+    assert st["code"] == "inputs_ambiguous" and "L9: 1 other file(s)" in st["message"] and not calls
+
+
+def test_input_roots_and_projects():
+    s = spec(libraries=[
+        {"library_id": 5, "lims_number": "000066", "library_type": "ad-ont-wgs-tumor",
+         "files": [{"uri": f"gs://{DATA}/deliveries/d-0002/000066/x_tumor_ont_wgs.fastq.gz", "md5": MD5}]},
+        {"library_id": 6, "lims_number": "000066", "library_type": "ad-hifi-wgs-tumor",
+         "files": [{"uri": f"gs://{DATA}/deliveries/d-0002/000066/x_tumor_hifi.bam", "md5": MD5}]},
+        {"library_id": 8, "lims_number": "000070", "library_type": "nd-hifi-wgs-normal",
+         "files": [{"uri": f"gs://{DATA}/deliveries/d-0002/000070/x_normal_hifi.bam", "md5": MD5}]},
+        {"library_id": 1, "lims_number": "000065", "library_type": "ad-wes-tumor",
+         "files": [{"uri": f"gs://{DATA}/deliveries/d-0003/000065/x_R{i}.fastq.gz", "md5": MD5} for i in (1, 2)]}])
+    assert runner_raft.input_roots(s) == {"fastqs": f"gs://{DATA}/deliveries", "bams": f"gs://{DATA}/deliveries/d-0002"}
+    assert runner_raft.project_id(s) == "r-000001" and runner_raft.raft_root(s) == f"gs://{WF}"
+    with pytest.raises(ValueError):
+        runner_raft.project_id(spec(workflows_uri=f"gs://{WF}/raft/qc/P105/"))
 
 
 def test_watch_gives_up_on_a_silent_setup():
@@ -340,7 +378,7 @@ def test_qc_is_queued_launched_followed_and_judged(loop):
     assert (out.queued, out.launched) == (1, 1), out.problems
     [run] = get(lims, "/runs?state=running")["runs"]
     assert run["workflow"] == "qc" and run["input_library_ids"] == [lid] and run["batch_job_id"] == "igi-r-000001-1"
-    assert run["results_uri"] == f"gs://{RES}/P101/qc/r-000001/" and run["workflows_uri"] == f"gs://{WF}/raft/qc/P101/"
+    assert run["results_uri"] == f"gs://{RES}/P101/qc/r-000001/" and run["workflows_uri"] == f"gs://{WF}/projects/r-000001/"
     assert get(lims, f"/participants/P101/libraries")["libraries"][0]["state"] == "qc_running"
     job = batch.jobs["igi-r-000001-1"]
     assert job.image == IMAGE and job.args == ["--spec", run["results_uri"] + "_run/run_spec.json"]
@@ -415,3 +453,35 @@ def test_a_person_launches_rna_quant_and_pause_holds_automatic_runs(loop):
     r2 = get(lims, f"/runs/{r.get_json()['run_id']}")
     assert r2["state"] == "running" and batch.jobs[r2["batch_job_id"]].labels["igi-workflow"] == "rna-quant"
     assert get(lims, "/participants/P101/libraries")["libraries"][0]["state"] == "eligible"   # not moved by non-QC runs
+
+
+@needs_lims
+def test_a_retry_resumes_in_the_project_of_the_run_it_supersedes(loop, monkeypatch):
+    lims, runs, gcs, batch = loop
+    first = {"run_id": "r-000003", "workflows_uri": f"gs://{WF}/projects/r-000003/"}
+    monkeypatch.setattr(runs.lims, "runs", lambda **kw: [first, {"run_id": "r-000002", "workflows_uri": None}])
+    retry = {"run_id": "r-000007", "workflow": "qc", "participant": "P101", "supersedes": "r-000003"}
+    assert runs.uris(retry) == (f"gs://{WF}/projects/r-000003/", f"gs://{RES}/P101/qc/r-000007/")
+    # a superseded run from before projects were named by run (or unknown) gets the retry's own project
+    first["workflows_uri"] = f"gs://{WF}/raft/qc/P101/"
+    assert runs.uris(retry)[0] == f"gs://{WF}/projects/r-000007/"
+    assert runs.uris({**retry, "supersedes": None})[0] == f"gs://{WF}/projects/r-000007/"
+
+
+@needs_lims
+def test_a_retry_resumes_in_the_project_of_the_attempt_before_unless_fresh(loop, monkeypatch):
+    # the LIMS's retry keeps the first attempt's supersedes (often none): the attempt chain is the idempotency key
+    lims, runs, gcs, batch = loop
+    earlier = [{"run_id": "r-000007", "idempotency_key": "k1", "attempt": 1, "workflows_uri": f"gs://{WF}/projects/r-000007/"},
+               {"run_id": "r-000005", "idempotency_key": "k0", "attempt": 1, "workflows_uri": f"gs://{WF}/projects/r-000005/"}]
+    monkeypatch.setattr(runs.lims, "runs", lambda **kw: earlier)
+    retry = {"run_id": "r-000008", "workflow": "qc", "participant": "P101", "idempotency_key": "k1", "attempt": 2,
+             "supersedes": None}
+    assert runs.uris(retry)[0] == f"gs://{WF}/projects/r-000007/"
+    # from scratch: its own project
+    assert runs.uris({**retry, "fresh": True})[0] == f"gs://{WF}/projects/r-000008/"
+    # attempt 3 resumes attempt 2, wherever that ran (here: from scratch, in its own project)
+    earlier.append({"run_id": "r-000008", "idempotency_key": "k1", "attempt": 2, "workflows_uri": f"gs://{WF}/projects/r-000008/"})
+    assert runs.uris({**retry, "run_id": "r-000009", "attempt": 3})[0] == f"gs://{WF}/projects/r-000008/"
+    # a first attempt with the same key (a fresh launch) gets its own project
+    assert runs.uris({**retry, "attempt": 1})[0] == f"gs://{WF}/projects/r-000008/"

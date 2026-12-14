@@ -124,3 +124,27 @@ templates:
     mention: [task_assignees]
     thread: "task:{task_id}"
     link: "/tasks/{task_id}"
+
+  task_assigned:
+    description: A person assigned an open task to someone, or took it. Posted by the LIMS outbox (GET /api/notifications?state=claimed).
+    fields:
+      task_id: {type: task_id}
+      kind:
+        type: choice
+        choices: *task_kinds
+    text: "Task {task_id} is now yours: {kind}."
+    mention: [task_owner]
+    thread: "task:{task_id}"
+    link: "/tasks/{task_id}"
+
+  task_ping:
+    description: A person asked for attention on an open task now (rate-limited in the LIMS). Mentions its owner, or its assignees when it has none.
+    fields:
+      task_id: {type: task_id}
+      kind:
+        type: choice
+        choices: *task_kinds
+    text: "Task {task_id} needs attention now: {kind}."
+    mention: [task_owner]
+    thread: "task:{task_id}"
+    link: "/tasks/{task_id}"

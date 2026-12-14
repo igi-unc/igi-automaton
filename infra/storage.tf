@@ -71,3 +71,17 @@ resource "google_storage_bucket_iam_member" "grants" {
   role     = each.value.role
   member   = "serviceAccount:${local.identity[each.value.member]}"
 }
+
+# The LIMS run page shows each run's live view: read access to <results_uri>_run/live.json and nothing else in
+# the results bucket (an IAM condition on the object name; the bucket has uniform bucket-level access).
+resource "google_storage_bucket_iam_member" "lims_run_live" {
+  count  = local.least ? 1 : 0
+  bucket = google_storage_bucket.b["results"].name
+  role   = "roles/storage.objectViewer"
+  member = "serviceAccount:${local.identity["lims"]}"
+  condition {
+    title       = "run-live-view-only"
+    description = "The LIMS reads only the runner's live view of each run"
+    expression  = "resource.name.startsWith(\"projects/_/buckets/${google_storage_bucket.b["results"].name}/objects/\") && resource.name.endsWith(\"/_run/live.json\")"
+  }
+}

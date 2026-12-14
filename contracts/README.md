@@ -10,6 +10,7 @@ with the reason, and wait for it to merge.
 | `openapi/lims-automation.yaml` | LIMS API additions | igi-lims (WP2) | worker (WP4, WP5, WP8) |
 | `schemas/run_spec.schema.json` | Run spec | worker (WP5) | runners (WP6, WP11) |
 | `schemas/run_status.schema.json`, `run_outputs`, `run_versions` | Runner results in `<results_uri>_run/` | runners | worker |
+| `schemas/run_live.schema.json` | The live console and task view, `<results_uri>_run/live.json` | runners | LIMS run page |
 | `schemas/events/*.schema.json` | Pub/Sub push bodies and the scheduler tick | GCP | worker |
 | `schemas/config/*.schema.json` | `config/workflows.yaml`, environment files, `library_types.yaml` | people | worker, deploy (WP1) |
 | `library_types.yaml` | The `library_type` code list with its v2.3 assay tags | WP0 | LIMS, worker, manifest builder |

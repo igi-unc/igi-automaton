@@ -19,7 +19,7 @@ OPENAPI = C.CONTRACTS / "openapi" / "lims-automation.yaml"
 
 EXAMPLE_SCHEMA = {
     "run_spec": "run_spec", "run_status": "run_status", "run_outputs": "run_outputs",
-    "run_versions": "run_versions",
+    "run_versions": "run_versions", "run_live": "run_live",
 }
 EVENT_SCHEMA = {
     "storage_": "events:storage_event", "gcs_object_": "events:gcs_object",

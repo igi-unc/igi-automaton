@@ -12,10 +12,12 @@ Settings arrive as environment variables set by the worker on the Batch job:
   IGI_RUNNER_IMAGE                      this image, by digest (recorded in versions.json)
   IGI_RUN_HOURS                         wall-clock limit for the engine (default 48)
 
-Layout: the RAFT project lives under the run's workflows_uri (one project per participant and
-workflow, so a re-run reuses the engine cache); reads are copied (server side) to
-<workflows_uri>fastqs/ under the names the manifest uses; outputs are copied to results_uri.
-Exit code 0 only on success. Running the same spec again resumes.
+Layout, RAFT's own: workflows_uri is the run's RAFT project, <root>/projects/<project id>/, where <root> is
+the RAFT bucket (--project-bucket). The project id is the run id of the first attempt, so a retry resumes in the
+same work directory. Reads are not copied anywhere: RAFT reads them where the worker promoted them
+(--fastqs-bucket ... --fastqs-in-place, --bams-bucket), each library found by its File_Prefix under the folder
+that holds the run's files. Outputs are copied to results_uri. Exit code 0 only on success. Running the same
+spec again resumes.
 """
 from __future__ import annotations
 
@@ -37,7 +39,15 @@ from .gcs import Gcs, join
 
 log = logging.getLogger("igi.runner")
 
-RAFT_VERSION = "1.5.3"
+def _raft_version() -> str:
+    try:
+        from importlib.metadata import version
+        return version("reproducible-analyses-framework-and-tools")
+    except Exception:
+        return "unknown"
+
+
+RAFT_VERSION = _raft_version()
 HEARTBEAT_SECONDS = 60
 SETUP_SILENCE_MINUTES = 20      # RAFT can hang on a dead gitlab.com connection before Nextflow starts
 SETUP_ATTEMPTS = 3
@@ -45,8 +55,9 @@ SETUP_ATTEMPTS = 3
 # no line when a task ends, so finished tasks are counted from the run's trace file (RAFT passes -with-trace).
 PROCESS_LINE = re.compile(r"^\[[0-9a-f]{2}/[0-9a-f]{6}\] Submitted process > ")
 STORED_LINE = re.compile(r"^\[skipping\] Stored process > ")
-# RAFT 1.5.3 copies outputs back from the project bucket only when Nextflow exited 0 (workflow.py run_workflow),
-# and says so; a resumed session (NXF_IGNORE_RESUME_HISTORY) leaves no history line, so this is the verdict then.
+# RAFT (1.5.3, and the 1.5.4-dev commit the image pins) copies outputs back from the project bucket only when
+# Nextflow exited 0 (workflow.py run_workflow), and says so; a resumed session (NXF_IGNORE_RESUME_HISTORY)
+# leaves no history line, so this is the verdict then.
 RAFT_SYNC_LINE = re.compile(r"^\w+ local sync scan complete: ")
 ERROR_LINE = re.compile(r"error|exception|failed|not found", re.I)
 END_LINE = re.compile(r"^\[(SUCCESS|FAILED)\] completed=(\d+) failed=(\d+) cached=(\d+)")
@@ -56,9 +67,67 @@ def now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+PROJECT_URI = re.compile(r"^(gs://.+?)/projects/([A-Za-z0-9][A-Za-z0-9._-]*)/?$")
+FASTQ_NAME = re.compile(r"\.(fastq|fq)(\.gz)?$", re.I)
+BAM_NAME = re.compile(r"\.(bam|cram)$", re.I)
+
+
 def project_id(spec: dict) -> str:
-    """One RAFT project per participant and workflow: re-runs reuse its work directory (cache)."""
-    return f"igi-{spec['participant'].lower()}-{spec['workflow'].replace('_', '-')}"
+    """The RAFT project: the last part of workflows_uri (<root>/projects/<id>/)."""
+    m = PROJECT_URI.match(spec["workflows_uri"])
+    if not m:
+        raise ValueError("workflows_uri must be <RAFT bucket>/projects/<project id>/")
+    return m.group(2)
+
+
+def raft_root(spec: dict) -> str:
+    """The RAFT bucket the project lives in (--project-bucket)."""
+    m = PROJECT_URI.match(spec["workflows_uri"])
+    if not m:
+        raise ValueError("workflows_uri must be <RAFT bucket>/projects/<project id>/")
+    return m.group(1)
+
+
+def _folder(uris: list[str]) -> str:
+    """The deepest folder that holds every one of uris."""
+    parts = [u.split("/") for u in uris]
+    common = []
+    for level in zip(*[p[:-1] for p in parts]):
+        if len(set(level)) != 1:
+            break
+        common.append(level[0])
+    return "/".join(common)
+
+
+def input_roots(spec: dict) -> dict[str, str]:
+    """{"fastqs": folder, "bams": folder}: where RAFT looks for the run's reads (only kinds the run has)."""
+    uris = [f["uri"] for lib in spec["libraries"] for f in lib["files"]]
+    out = {}
+    fq = [u for u in uris if FASTQ_NAME.search(u)]
+    bam = [u for u in uris if BAM_NAME.search(u)]
+    if fq:
+        out["fastqs"] = _folder(fq)
+    if bam:
+        out["bams"] = _folder(bam)
+    return out
+
+
+def ambiguous_inputs(gcs, spec: dict, roots: dict[str, str]) -> list[str]:
+    """Libraries whose File_Prefix would also pick up a reads file that is not theirs under the folders RAFT
+    searches (another library's, an ignored file, a later delivery). RAFT matches by name prefix, so the run
+    must not start. Returns "L<id>: <n> other file(s)" lines; names stay out of the message."""
+    listed = set()
+    for root in set(roots.values()):
+        listed.update(o.uri for o in gcs.list(root.rstrip("/") + "/"))
+    reads = [u for u in listed if FASTQ_NAME.search(u) or BAM_NAME.search(u)]
+    out = []
+    for lib in spec["libraries"]:
+        own = {f["uri"] for f in lib["files"]}
+        prefix = raft_manifest.file_prefix([raft_manifest.staged_name(lib, u) for u in own])
+        others = [u for u in reads if u.rsplit("/", 1)[-1].startswith(prefix) and u not in own]
+        if others:
+            out.append(f"L{lib['library_id']}: {len(others)} other file(s)")
+    return out
 
 
 def nextflow_profile(env: dict) -> str:
@@ -115,28 +184,31 @@ class Status:
         self._stop.set()
 
 
-def setup_command(spec: dict, wf: dict, env: dict, manifest: Path, fastqs_uri: str) -> list[str]:
+def setup_command(spec: dict, wf: dict, env: dict, manifest: Path, roots: dict[str, str]) -> list[str]:
     """Step 1: make the local RAFT project (modules, manifest, workflow profile) without starting Nextflow."""
     cmd = ["raft", "run", "-p", project_id(spec), "-w", wf["raft_workflow"], "-v", spec["version"],
            "-m", str(manifest), "--workflow-profile", wf.get("raft_workflow_profile", "standard")]
     if wf.get("raft_input"):
         cmd += ["-i", wf["raft_input"]]
-    return cmd + _bucket_flags(spec, env, fastqs_uri) + ["--setup-only"]
+    return cmd + _bucket_flags(spec, env, roots) + ["--setup-only"]
 
 
-def run_command(spec: dict, env: dict, fastqs_uri: str, resume: list[str]) -> list[str]:
+def run_command(spec: dict, env: dict, roots: dict[str, str], resume: list[str]) -> list[str]:
     """Step 2: run the existing project. Only here does RAFT honour --nf-params and --no-resume (a one-step
     setup-and-run resets both), which resuming a session from another VM needs."""
-    return ["raft", "run", "-p", project_id(spec)] + _bucket_flags(spec, env, fastqs_uri) + resume
+    return ["raft", "run", "-p", project_id(spec)] + _bucket_flags(spec, env, roots) + resume
 
 
-def _bucket_flags(spec: dict, env: dict, fastqs_uri: str) -> list[str]:
+def _bucket_flags(spec: dict, env: dict, roots: dict[str, str]) -> list[str]:
     cmd = ["--profile", "igi_batch",
-           "--project-bucket", spec["workflows_uri"].rstrip("/"),
-           "--references-bucket", env["IGI_REFS_URI"].rstrip("/"),
-           "--fastqs-bucket", fastqs_uri.rstrip("/"),
-           "--resource-label", f"igi-run={spec['run_id']}",
-           "--resource-label", f"igi-participant={spec['participant'].lower()}"]
+           "--project-bucket", raft_root(spec),
+           "--references-bucket", env["IGI_REFS_URI"].rstrip("/")]
+    if roots.get("fastqs"):
+        cmd += ["--fastqs-bucket", roots["fastqs"], "--fastqs-in-place"]
+    if roots.get("bams"):
+        cmd += ["--bams-bucket", roots["bams"]]
+    cmd += ["--resource-label", f"igi-run={spec['run_id']}",
+            "--resource-label", f"igi-participant={spec['participant'].lower()}"]
     if env.get("IGI_MAX_CPUS"):
         cmd += ["--max-cpus", env["IGI_MAX_CPUS"]]
     if env.get("IGI_MAX_MEM_GB"):
@@ -284,9 +356,9 @@ def _histories(home: Path) -> list[Path]:
 
 
 def last_session_status(home: Path) -> str | None:
-    """Status of the newest Nextflow session (OK, ERR or -) from .nextflow/history. RAFT 1.5.3 exits 0 even
-    when Nextflow fails, and says 'Workflow completed!' only at INFO, which it does not print: this is the
-    engine's own verdict."""
+    """Status of the newest Nextflow session (OK, ERR or -) from .nextflow/history. RAFT (1.5.3 and the pinned
+    1.5.4-dev commit) exits 0 even when Nextflow fails, and says 'Workflow completed!' only at INFO, which it
+    does not print: this is the engine's own verdict."""
     newest = None
     for p in _histories(home):
         for row in p.read_text(encoding="utf8", errors="replace").splitlines():
@@ -324,6 +396,47 @@ LOG_SAVE_MINUTES = 10                 # while running, so a long run's logs can 
 LOG_MAX_BYTES = 64 << 20
 
 
+LIVE_SECONDS = 20                     # how often _run/live.json, the LIMS run page's live view, is rewritten
+LIVE_CONSOLE_LINES = 400
+LIVE_TASKS = 300
+
+
+def live_tasks(trace_dir: Path | None) -> tuple[list[dict], dict]:
+    """The newest tasks from the newest Nextflow trace under trace_dir, and the trace's tasks counted by status."""
+    traces = sorted(trace_dir.glob("trace*.txt"), key=lambda p: p.stat().st_mtime) if trace_dir and trace_dir.is_dir() else []
+    if not traces:
+        return [], {}
+    rows, counts = [], {}
+    with open(traces[-1], encoding="utf8", errors="replace") as fh:
+        header = fh.readline().rstrip("\n").split("\t")
+        if "name" not in header or "status" not in header:
+            return [], {}
+        for line in fh:
+            f = dict(zip(header, line.rstrip("\n").split("\t")))
+            t = {"name": f.get("name", "")[:500], "status": f.get("status", "")[:32]}
+            for k in ("exit", "duration", "submit"):
+                if f.get(k) and f[k] != "-":
+                    t[k] = f[k][:32 if k != "exit" else 16]
+            rows.append(t)
+            counts[t["status"]] = counts.get(t["status"], 0) + 1
+    return rows[-LIVE_TASKS:], counts
+
+
+def live_view(run_id: str, console: list[str], trace_dir: Path | None) -> dict:
+    """_run/live.json (contracts/schemas/run_live.schema.json): the console's tail and the tasks so far."""
+    tasks, counts = live_tasks(trace_dir)
+    return {"schema_version": 1, "run_id": run_id, "updated": now(),
+            "console": [line[:2000] for line in list(console)[-LIVE_CONSOLE_LINES:]],
+            "console_lines": len(console), "tasks": tasks, "task_counts": counts}
+
+
+def write_live(gcs, uri: str, run_id: str, console: list[str], trace_dir: Path | None) -> None:
+    try:
+        gcs.write_json(uri, live_view(run_id, console, trace_dir))
+    except Exception as e:                  # a view only: the next write retries
+        log.warning("live view write failed: %s", type(e).__name__)
+
+
 def save_logs(gcs, logs_uri: str, proj: Path, console: list[str]) -> None:
     """Keep the run's logs with its results: RAFT's console output and everything Nextflow wrote under the
     project's logs/ (.nextflow.log, trace, report, timeline, DAG). The VM and its disk go when the job ends."""
@@ -345,11 +458,29 @@ def save_logs(gcs, logs_uri: str, proj: Path, console: list[str]) -> None:
             log.warning("could not save log %s", rel, exc_info=True)
 
 
+def cached_session(gcs, cache_uri: str) -> str | None:
+    """The session id is saved when Nextflow exits, so a run stopped before that (cancelled, its VM lost) leaves
+    none; its cloud cache, <cache>/<session id>/<task hash>..., still names it. The session with the most cached
+    tasks, if any."""
+    counts: dict[str, int] = {}
+    try:
+        for o in gcs.list(cache_uri):
+            part = o.uri[len(cache_uri):].split("/", 1)[0]
+            if SESSION_ID.match(part):
+                counts[part] = counts.get(part, 0) + 1
+    except Exception:
+        log.warning("could not list the Nextflow cache", exc_info=True)
+        return None
+    return max(counts, key=lambda k: (counts[k], k)) if counts else None
+
+
 def resume_args(gcs, session_uri: str, run_id: str = "r-000000", clock=time.time) -> list[str]:
     """RAFT's own -resume needs .nextflow/history in the project folder, which a fresh VM lacks, and restoring it
     there makes RAFT refuse to set the project up ('existing project'). So name the session instead:
     -resume <id> with NXF_IGNORE_RESUME_HISTORY=true, which Nextflow allows for a cloud cache."""
     sid = (gcs.read_text(session_uri) or "").strip()
+    if not SESSION_ID.match(sid):
+        sid = cached_session(gcs, session_uri.rsplit("/", 1)[0] + "/nextflow-cache/") or ""
     # '=' form: argparse takes a separate value that starts with '-' for an option ("expected one argument").
     # Without the history file Nextflow cannot make up a run name, so one is given ("Missing workflow run name").
     if not SESSION_ID.match(sid):
@@ -386,18 +517,13 @@ def run(spec_uri: str, gcs=None, env: dict | None = None, popen=subprocess.Popen
 
 
 def _run(spec, wf, env, gcs, status, run_dir, popen, home) -> int:
-    # 1. reads: copy each file next to the project under the name the manifest uses
-    fastqs_uri = join(spec["workflows_uri"], "fastqs") + "/"
-    for lib in spec["libraries"]:
-        for f in lib["files"]:
-            dst = join(fastqs_uri, raft_manifest.staged_name(lib, f["uri"]))
-            existing = {o.uri: o for o in gcs.list(dst)}
-            if dst in existing and existing[dst].md5 == f["md5"]:
-                continue
-            copied = gcs.copy(f["uri"], dst)
-            if copied.md5 and copied.md5 != f["md5"]:
-                status.set("failed", code="inputs_mismatch", message="a copied read file does not match its MD5")
-                return 1
+    # 1. reads stay where they are; RAFT finds each library by its File_Prefix under the folders that hold them
+    roots = input_roots(spec)
+    clash = ambiguous_inputs(gcs, spec, roots)
+    if clash:
+        status.set("failed", code="inputs_ambiguous",
+                   message=("another reads file shares a library's name prefix: " + "; ".join(clash))[:200])
+        return 1
     # 2. RAFT home, Nextflow profile, manifest
     home = home or Path(env.get("IGI_RAFT_HOME", "/raft"))
     home.mkdir(parents=True, exist_ok=True)
@@ -431,16 +557,25 @@ def _run(spec, wf, env, gcs, status, run_dir, popen, home) -> int:
     logs_uri = join(run_dir, "logs") + "/"
     done = threading.Event()
 
+    live_uri = join(run_dir, "live.json")
+
     def save_now_and_then():
-        while not done.wait(LOG_SAVE_MINUTES * 60):
-            save_logs(gcs, logs_uri, proj, console)
+        # the live view every LIVE_SECONDS when the console has moved, the full logs every LOG_SAVE_MINUTES
+        written, next_logs = -1, time.monotonic() + LOG_SAVE_MINUTES * 60
+        while not done.wait(LIVE_SECONDS):
+            if len(console) != written:
+                written = len(console)
+                write_live(gcs, live_uri, spec["run_id"], console, proj / "logs")
+            if time.monotonic() >= next_logs:
+                next_logs = time.monotonic() + LOG_SAVE_MINUTES * 60
+                save_logs(gcs, logs_uri, proj, console)
     threading.Thread(target=save_now_and_then, daemon=True).start()
     try:
         for attempt in range(1, SETUP_ATTEMPTS + 1):
             if proj.exists():                           # a half-made local project refuses setup flags
                 subprocess.run(["rm", "-rf", str(proj)], check=False)
             status.set("running", phase="engine", message=f"RAFT setup (attempt {attempt})")
-            proc = start(setup_command(spec, wf, env, manifest, fastqs_uri))
+            proc = start(setup_command(spec, wf, env, manifest, roots))
             seen = watch(proc, status, deadline, SETUP_SILENCE_MINUTES, console=console)
             if seen["result"] != "silent":
                 break
@@ -450,7 +585,7 @@ def _run(spec, wf, env, gcs, status, run_dir, popen, home) -> int:
             status.set("failed", code=code, message=failure_message(seen["tail"]) if seen["tail"] else "RAFT setup failed")
             return 1
         status.set("running", phase="engine", message="starting Nextflow" + (" (resuming)" if resume else ""))
-        proc = start(run_command(spec, env, fastqs_uri, resume))
+        proc = start(run_command(spec, env, roots, resume))
         seen = watch(proc, status, deadline, SETUP_SILENCE_MINUTES, trace_dir=proj / "logs", console=console)
         save_session(gcs, session_uri, home)
         session = last_session_status(home)
@@ -465,7 +600,7 @@ def _run(spec, wf, env, gcs, status, run_dir, popen, home) -> int:
             return 1
         # 4. publish
         status.set("running", phase="summarizing", message="copying results")
-        outputs_uri = join(spec["workflows_uri"], "projects", project_id(spec), "outputs") + "/"
+        outputs_uri = join(spec["workflows_uri"], "outputs") + "/"
         files = publish(gcs, spec, names, outputs_uri)
         if not files:
             status.set("failed", code="no_outputs", message="the workflow finished but published no files")
@@ -483,6 +618,7 @@ def _run(spec, wf, env, gcs, status, run_dir, popen, home) -> int:
         return 0
     finally:
         done.set()
+        write_live(gcs, live_uri, spec["run_id"], console, proj / "logs")
         save_logs(gcs, logs_uri, proj, console)
 
 

@@ -25,7 +25,7 @@
 | 3 | Only `pass` clears the QC gate. |
 | 4 | Existing LIMS accounts over HTTPS. |
 | 5 | RAFT details: settled by WP6 with the RAFT owner. |
-| 6 | Same-person check believed to be in RAFT QC (Somalier); WP7 confirms. `identity_unassessable_types` starts as `[ar-tcr-tumor]`. |
+| 6 | Same-person check is quick-qc's somalier `identity.patient` (WP7). `identity_unassessable_types` is `[ar-tcr-tumor]`: settled by the lead on 2026-12-14, a TCR library is not identity-checked (it covers too few somalier sites). The worker turns such a library's `identity.*` WARN or FAIL into NA, keeping quick-qc's verdict in the reason, and takes its QC status from the other checks. |
 | 7 | One library per type per participant; a second raises a task. |
 | 8 | A new workflow version applies to later runs only. |
 | 9 | Standard storage class, private channel. |

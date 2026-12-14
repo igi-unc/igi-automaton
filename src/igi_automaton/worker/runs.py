@@ -25,7 +25,7 @@ from .. import contracts, raft_manifest
 from ..gcs import join
 from . import batch as B
 from .lims import Conflict, Lims, LimsError
-from .qc_results import find, results as qc_results
+from .qc_results import find, not_assessable, results as qc_results
 from .settings import Settings
 
 log = logging.getLogger("igi.worker.runs")
@@ -291,8 +291,11 @@ class Runs:
                          self.gcs.read_text(find(files, "qc_checks.tsv")) if find(files, "qc_checks.tsv") else None,
                          names, self.s.workflows["gate"]["identity_check"], metrics)
         report = find(files, "qc_report.html")
+        unassessable = set(self.s.workflows["gate"].get("identity_unassessable_types") or [])
         for lib in spec["libraries"]:
             r = res.get(lib["library_id"])
+            if r is not None and lib["library_type"] in unassessable:
+                not_assessable(r, lib["library_type"])
             if r is None:                                   # not in the report: QC did not judge it
                 self.lims.set_library_state(lib["library_id"], "confirmed", run_id=run["run_id"],
                                             reason_code="qc_run_failed")

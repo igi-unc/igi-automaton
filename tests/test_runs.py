@@ -40,6 +40,27 @@ def test_quick_qc_report_becomes_lims_results():
     assert results((FX / "qc_samples.tsv").read_text(), None, {7: "ad-wes-tumor"}, "identity.same_person") == {}
 
 
+def test_identity_is_not_judged_for_unassessable_types():
+    from igi_automaton.worker.qc_results import not_assessable
+    r = {"library": "L13", "qc_status": "WARN", "status_reason": None, "checks": [
+        {"check": "reads.type", "status": "PASS", "observed": "150 bp median", "expected": "short-read", "reason": None},
+        {"check": "identity.patient", "status": "WARN", "observed": "9 sites", "expected": ">= 500", "reason": "too few"},
+        {"check": "identity.same_person", "status": "NA", "observed": "9 sites", "expected": ">= 500", "reason": None}]}
+    not_assessable(r, "ar-tcr-tumor")
+    c = {x["check"]: x for x in r["checks"]}
+    assert r["qc_status"] == "PASS" and r["status_reason"] is None
+    assert c["identity.patient"]["status"] == "NA"
+    assert c["identity.patient"]["reason"] == "not assessed for ar-tcr-tumor; quick-qc said WARN: too few"
+    # another check's failure still counts
+    r = {"library": "L13", "qc_status": "FAIL", "status_reason": "failed: reads.coverage,identity.patient", "checks": [
+        {"check": "reads.coverage", "status": "FAIL", "reason": None},
+        {"check": "identity.patient", "status": "FAIL", "reason": None},
+        {"check": "identity.same_person", "status": "FAIL", "reason": None}]}
+    not_assessable(r, "ar-tcr-tumor")
+    assert r["qc_status"] == "FAIL" and r["status_reason"] == "failed: reads.coverage"
+    assert {x["status"] for x in r["checks"] if x["check"].startswith("identity.")} == {"NA"}
+
+
 # ---------------------------------------------------------------- the runner
 
 def spec(**over):

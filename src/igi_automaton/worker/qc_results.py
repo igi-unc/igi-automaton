@@ -27,6 +27,29 @@ def _rows(text: str | None) -> list[dict]:
     return list(csv.DictReader(io.StringIO(text), delimiter="\t"))
 
 
+IDENTITY_PREFIX = "identity."
+_RANK = {"FAIL": 3, "WARN": 2, "PASS": 1, "NA": 0}
+
+
+def not_assessable(result: dict, library_type: str) -> dict:
+    """A library type the identity checks cannot assess (gate.identity_unassessable_types: a TCR library covers
+    too few somalier sites): its identity.* verdicts become NA, the original kept in the reason, and its QC status
+    is the worst of the other checks, as quick-qc computes it. Returns the result, changed in place."""
+    changed = []
+    for c in result["checks"]:
+        if c["check"].startswith(IDENTITY_PREFIX) and c["status"] in ("WARN", "FAIL"):
+            changed.append(c["check"])
+            c["reason"] = (f"not assessed for {library_type}; quick-qc said {c['status']}"
+                           + (f": {c['reason']}" if c.get("reason") else ""))[:500]
+            c["status"] = "NA"
+    if changed and result["qc_status"] in ("WARN", "FAIL"):
+        worst = max((c["status"] for c in result["checks"]), key=lambda s: _RANK.get(s, 0), default="NA")
+        result["qc_status"] = worst if worst in ("FAIL", "WARN") else "PASS"
+        fails = [c["check"] for c in result["checks"] if c["status"] == "FAIL"]
+        result["status_reason"] = f"failed: {','.join(fails)}"[:500] if fails else None
+    return result
+
+
 def find(files: list[dict], name: str) -> str | None:
     for f in files:
         if f["uri"].endswith("/qc_report/" + name):

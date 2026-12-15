@@ -1,0 +1,5 @@
+# gcloud builds submit --config runners/cromwell/cloud-sdk/cloudbuild.yaml --substitutions=_IMAGE=<registry>/igi/cromwell-cloud-sdk:<tag> runners/cromwell/cloud-sdk
+steps:
+- name: gcr.io/cloud-builders/docker
+  args: [build, -t, "${_IMAGE}", .]
+images: ["${_IMAGE}"]

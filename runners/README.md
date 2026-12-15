@@ -74,3 +74,16 @@ Build:
       --substitutions _IMAGE=<region>-docker.pkg.dev/<project>/<repository>/runner-cromwell:<tag> .
 
 then pin the digest as `images.runner_cromwell` in the environment file.
+
+The environment file also needs:
+
+- `batch.zones`: the zones task VMs may use, inside the Batch region. Without them Cromwell asks for
+  `us-central1-b`, which Batch refuses for a job in any other region.
+- `images.cloud_sdk`: the Cloud CLI image Cromwell runs beside every task to copy its files. Cromwell 92's
+  default (`cloud-sdk:461.0.0-alpine`) has been pruned from Google's registry, and Google's current Alpine
+  image has no `python3`, which Cromwell's setup steps call. Build ours (Google's image plus python3, checked
+  at build time) and pin its digest:
+
+      gcloud builds submit --region <region> --config runners/cromwell/cloud-sdk/cloudbuild.yaml \
+        --substitutions _IMAGE=<region>-docker.pkg.dev/<project>/<repository>/cromwell-cloud-sdk:<tag> \
+        runners/cromwell/cloud-sdk

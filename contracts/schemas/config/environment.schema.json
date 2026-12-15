@@ -244,6 +244,11 @@
           "type": "string",
           "pattern": "^[a-z0-9.-]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$"
         },
+        "cloud_sdk": {
+          "description": "The Google Cloud CLI image Cromwell runs beside every task to copy its files in and out. Google prunes old versions of its public image, and a missing one fails every task before it starts, so keep a copy in the project's registry. Default: the version the runner pins, from Google's registry.",
+          "type": "string",
+          "pattern": "^[a-z0-9.-]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$"
+        },
         "runner_raft": {
           "description": "The RAFT runner (WP6): the Batch head job's image.",
           "type": "string",

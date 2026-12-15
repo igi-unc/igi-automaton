@@ -156,10 +156,18 @@ def _hocon(s: str) -> str:
     return json.dumps(s)
 
 
+# The Google Cloud CLI image Cromwell runs beside each task to copy files. Cromwell 92 names
+# cloud-sdk:461.0.0-alpine, which Google has since pruned from its registry (every task then fails before it starts).
+CLOUD_SDK_IMAGE = ("gcr.io/google.com/cloudsdktool/google-cloud-cli:596.0.0-alpine"
+                   "@sha256:47bab51509456999ef2c9b7e9ff86f55a830b269b34d8e837018616808f52f9a")
+
+
 def cromwell_conf(spec: dict, env: dict, db_dir: Path) -> str:
     """Cromwell on Google Batch, single-workflow mode, with a file database for call caching."""
+    sdk = env.get("IGI_CLOUD_SDK_IMAGE") or CLOUD_SDK_IMAGE
     lines = ['include required(classpath("application"))',
-             'google { application-name = "igi-cromwell", auths = [{ name = "application-default", scheme = "application_default" }] }',
+             'google { application-name = "igi-cromwell", auths = [{ name = "application-default", scheme = "application_default" }], '
+             f'cloud-sdk-image-url = {_hocon(sdk)} }}',
              'engine.filesystems { gcs.auth = "application-default", local.enabled = true }',
              'backend.default = "batch"',
              'backend.providers.batch {',

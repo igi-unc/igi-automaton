@@ -99,6 +99,9 @@ def test_cromwell_settings(tmp_path):
     assert 'network-name = "projects/example-project/global/networks/lab"' in conf
     assert 'subnetwork-name = "projects/example-project/regions/us-east1/subnetworks/lab"' in conf
     assert f"jdbc:hsqldb:file:{tmp_path / 'db'}/cromwell;" in conf
+    assert f'cloud-sdk-image-url = "{C.CLOUD_SDK_IMAGE}"' in conf               # Cromwell's own default is gone
+    mirror = "us-east1-docker.pkg.dev/example-project/igi/google-cloud-cli@sha256:" + "a" * 64
+    assert f'cloud-sdk-image-url = "{mirror}"' in C.cromwell_conf(spec(), dict(ENV, IGI_CLOUD_SDK_IMAGE=mirror), tmp_path)
     assert "compute-service-account = \"sa@x\"" in C.cromwell_conf(spec(), dict(ENV, IGI_BATCH_SERVICE_ACCOUNT="sa@x"), tmp_path)
     opts = C.workflow_options(spec(), ENV)
     assert opts["default_runtime_attributes"] == {"preemptible": 1, "maxRetries": 2, "noAddress": True,
@@ -246,3 +249,4 @@ def test_the_worker_starts_a_cromwell_head_job():
     assert job.machine_type == "e2-standard-4" and job.max_run_hours == 122
     assert (job.cpu_milli, job.memory_mib, job.env["IGI_CROMWELL_HEAP_GB"]) == (3500, 14336, "12")
     assert job.env["IGI_BATCH_ZONES"] == "us-east1-b us-east1-c us-east1-d"
+    assert "IGI_CLOUD_SDK_IMAGE" not in job.env                               # the runner's pinned default

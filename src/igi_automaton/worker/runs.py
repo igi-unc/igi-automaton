@@ -263,6 +263,8 @@ class Runs:
                        ("max_task_memory_gb", "IGI_MAX_MEM_GB")):
             if bt.get(k):
                 vars_[var] = str(bt[k])
+        if env.get("images", {}).get("cloud_sdk"):
+            vars_["IGI_CLOUD_SDK_IMAGE"] = env["images"]["cloud_sdk"]
         if bt.get("zones"):
             vars_["IGI_BATCH_ZONES"] = " ".join(bt["zones"])
         sizing = {}

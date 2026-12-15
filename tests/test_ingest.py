@@ -183,12 +183,12 @@ def test_7_file_replaced_during_promotion(world):
     w = world
     w.upload("md5sums.txt", md5sums(**{"S1_R1.fastq.gz": R1}))
     name = f"{V}/{D}/S1_R1.fastq.gz"
-    first = w.storage.put(INC, name, R1)
+    first = w.storage.put(INC, name, R1, composite=True)               # parts uploads: the worker reads them
     replaced = {}
 
     def vendor_reuploads(bucket, obj):
         if obj == name and not replaced:
-            replaced["gen"] = w.storage.put(INC, name, R1)              # same bytes, a new generation
+            replaced["gen"] = w.storage.put(INC, name, R1, composite=True)  # same bytes, a new generation
     w.storage.before_copy = vendor_reuploads
     out = w.ingest.on_object(INC, name)
     assert out.promoted == [] and out.state == "receiving"              # the old version is not promoted
@@ -205,7 +205,7 @@ def test_8_every_event_twice(world):
     for rel, data in (("S1_R1.fastq.gz", R1), ("S1_R2.fastq.gz", R2),
                       ("md5sums.txt", md5sums(**{"S1_R1.fastq.gz": R1, "S1_R2.fastq.gz": R2}))):
         name = f"{V}/{D}/{rel}"
-        w.storage.put(INC, name, data)
+        w.storage.put(INC, name, data, composite=True)
         w.ingest.on_object(INC, name)
         w.ingest.on_object(INC, name)
     w.ingest.poll()
@@ -348,7 +348,12 @@ def push(bucket, name, event="OBJECT_FINALIZE"):
 
 def test_routes(world):
     w = world
-    client = create_app(ingest=w.ingest).test_client()
+    from igi_automaton.worker.runs import Summary
+
+    class NoRuns:
+        def tick(self):
+            return Summary()
+    client = create_app(ingest=w.ingest, runs=NoRuns()).test_client()
     w.storage.put(INC, f"{V}/{D}/S1_R1.fastq.gz", R1)
     r = client.post("/events/storage", json=push(INC, f"{V}/{D}/S1_R1.fastq.gz"))
     assert r.status_code == 200 and r.get_json()["delivery"] == "d-0001"
@@ -357,5 +362,232 @@ def test_routes(world):
     assert client.post("/events/storage", json={"message": {}}).status_code == 400
     w.storage.put(INC, f"{V}/{D}/md5sums.txt", md5sums(**{"S1_R1.fastq.gz": R1}))
     r = client.post("/tick", json={"source": "scheduler"})
-    assert r.get_json() == {"deliveries": 1, "promoted": 2, "tasks": 0}
-    assert client.post("/events/batch", json={}).status_code == 204
+    assert r.get_json() == {"deliveries": 1, "promoted": 2, "tasks": 0, "hashing": 0, "runs_queued": 0, "runs_launched": 0,
+                            "runs_progressed": 0, "runs_succeeded": 0, "runs_failed": 0, "run_problems": 0}
+    assert client.post("/events/batch", json={}).status_code == 200      # a wake-up: runs are re-read
+
+
+# ---------------------------------------------------------------------- large parts uploads: hash jobs
+
+def _hash_world(w, inline_max=10):
+    """The world with Batch and a tiny inline limit, so the read files go to hash jobs."""
+    from igi_automaton.worker.batch import FakeBatch
+    from igi_automaton.worker.checksums import Checksums
+    env = {**w.ingest.s.environment, "images": {"worker": "registry.example/worker@sha256:" + "0" * 64},
+           "checksums": {"inline_max_bytes": inline_max}}
+    s = Settings.build(env)
+    w.batch = FakeBatch()
+    w.ingest = Ingest(s, w.ingest.lims, w.storage, w.clock, checksums=Checksums(s, w.storage, w.batch))
+
+    def upload(rel, data, folder=D):
+        name = f"{V}/{folder}/{rel}"
+        w.storage.put(INC, name, data)
+        return w.ingest.on_object(INC, name)
+    w.upload = upload
+    return w
+
+
+def _run_hash_jobs(w):
+    """What the Batch VMs do: run hasher.py against the fake storage, then mark the jobs done."""
+    from igi_automaton.worker.checksums import RECORD_PREFIX
+    for jid, job in w.batch.jobs.items():
+        if w.batch.states[jid] != "RUNNING":
+            continue
+        src = job.env["IGI_HASH_SOURCE"][5:].partition("/")
+        rec = job.env["IGI_HASH_RECORD"][5:].partition("/")
+        assert rec[0] == DATA and rec[2].startswith(RECORD_PREFIX)
+        data = w.storage.versions.get((src[0], src[2], job.env["IGI_HASH_GENERATION"]))
+        if data is not None:
+            w.storage.put(rec[0], rec[2], json.dumps({"md5": md5(data), "size": len(data),
+                                                      "generation": job.env["IGI_HASH_GENERATION"]}).encode())
+        w.batch.states[jid] = "SUCCEEDED"
+
+
+def test_large_parts_uploads_are_hashed_by_batch_jobs(world):
+    w = _hash_world(world)
+    w.storage.put(INC, f"{V}/{D}/S1_R1.fastq.gz", R1, composite=True)
+    w.storage.put(INC, f"{V}/{D}/S1_R2.fastq.gz", R2, composite=True)
+    out = w.upload("md5sums.txt", md5sums(**{"S1_R1.fastq.gz": R1, "S1_R2.fastq.gz": R2}))
+    assert out.hashing == 2 and out.promoted == [] and out.state == "receiving"
+    assert {f["state"] for p, f in files_of(w).items() if p.endswith(".gz")} == {"landed"}
+    assert w.storage.streamed == []                                     # the tick read nothing large
+    job = next(iter(w.batch.jobs.values()))
+    assert job.args == ["python", "-m", "igi_automaton.worker.hasher"] and job.labels["component"] == "hasher"
+    assert "S1_R1" not in job.job_id
+    # a second pass while the jobs run starts nothing new
+    assert w.ingest.poll()[0].hashing == 2 and len(w.batch.jobs) == 2
+    _run_hash_jobs(w)
+    out = w.ingest.poll()[0]
+    assert out.state == "awaiting_association" and out.hashing == 0
+    assert files_of(w)[f"{D}/S1_R1.fastq.gz"]["computed_md5"] == md5(R1)
+    assert w.storage.streamed == [] and w.lims.open_tasks() == []
+
+
+def test_a_hash_record_that_disagrees_is_a_mismatch(world):
+    w = _hash_world(world)
+    w.storage.put(INC, f"{V}/{D}/S1_R1.fastq.gz", R1 + b"x", composite=True)   # corrupted in transit
+    w.upload("md5sums.txt", md5sums(**{"S1_R1.fastq.gz": R1}))
+    _run_hash_jobs(w)
+    out = w.ingest.poll()[0]
+    assert files_of(w)[f"{D}/S1_R1.fastq.gz"]["state"] == "mismatch" and out.promoted == []
+    assert [t["kind"] for t in w.lims.open_tasks()] == ["file_mismatch"]
+
+
+def test_hash_jobs_retry_then_open_a_task(world):
+    w = _hash_world(world)
+    w.storage.put(INC, f"{V}/{D}/S1_R1.fastq.gz", R1, composite=True)
+    w.upload("md5sums.txt", md5sums(**{"S1_R1.fastq.gz": R1}))
+    for attempt in range(3):
+        assert len(w.batch.jobs) == attempt + 1
+        for jid in w.batch.jobs:
+            w.batch.states[jid] = "FAILED"                              # the VM was lost; no record
+        w.ingest.poll()
+    assert len(w.batch.jobs) == 3
+    assert [t["kind"] for t in w.lims.open_tasks()] == ["checksum_failed"]
+    assert files_of(w)[f"{D}/S1_R1.fastq.gz"]["state"] == "landed"
+
+
+def test_a_record_for_another_generation_is_ignored(world):
+    w = _hash_world(world)
+    name = f"{V}/{D}/S1_R1.fastq.gz"
+    gen = w.storage.put(INC, name, R1, composite=True)
+    from igi_automaton.worker.checksums import record_name
+    w.storage.put(DATA, record_name(INC, name, gen), json.dumps({"md5": md5(R1), "size": 1, "generation": gen}).encode())
+    out = w.upload("md5sums.txt", md5sums(**{"S1_R1.fastq.gz": R1}))
+    assert out.hashing == 1                                             # the bad record is not trusted
+
+
+def test_small_parts_uploads_are_read_in_the_tick(world):
+    w = _hash_world(world, inline_max=1 << 20)
+    w.storage.put(INC, f"{V}/{D}/S1_R1.fastq.gz", R1, composite=True)
+    out = w.upload("md5sums.txt", md5sums(**{"S1_R1.fastq.gz": R1}))
+    assert out.state == "awaiting_association" and w.batch.jobs == {}
+    assert len(w.storage.streamed) == 1
+
+
+def test_hasher_records_the_generation(tmp_path):
+    from igi_automaton.worker import hasher
+
+    class Blob:
+        def __init__(self, store, bucket, name, generation=None):
+            self.store, self.key, self.generation = store, (bucket, name), generation
+            self.md5_hash, self.size = None, None
+
+        def exists(self):
+            return self.key in self.store
+
+        def reload(self):
+            from google.api_core.exceptions import NotFound
+            if self.key not in self.store:
+                raise NotFound("gone")
+            self.size = len(self.store[self.key])
+
+        def download_as_bytes(self, start, end, checksum):
+            return self.store[self.key][start:end + 1]
+
+        def upload_from_string(self, body, content_type, if_generation_match):
+            self.store[self.key] = body.encode()
+
+    class Client:
+        def __init__(self):
+            self.store = {(INC, "a/b.fastq.gz"): R1}
+
+        def bucket(self, b):
+            c = self
+
+            class Bk:
+                def blob(self, name, generation=None):
+                    return Blob(c.store, b, name, generation)
+            return Bk()
+
+    c = Client()
+    rec_name = f"checksums/{INC}/a/b.fastq.gz.g7.json"
+    assert hasher.run(c, f"gs://{INC}/a/b.fastq.gz", "7", f"gs://{DATA}/{rec_name}") == 0
+    rec = json.loads(c.store[(DATA, rec_name)])
+    assert rec == {"md5": md5(R1), "size": len(R1), "generation": "7"}
+    assert hasher.run(c, f"gs://{INC}/gone", "8", f"gs://{DATA}/checksums/x.g8.json") == 0   # replaced: nothing to do
+
+
+def test_parallel_md5_reads_ranges_in_order():
+    from igi_automaton.worker import hasher
+    import random
+    data = bytes(random.Random(1).randrange(256) for _ in range(10_007))
+
+    class Blob:
+        def download_as_bytes(self, start, end, checksum):
+            import time
+            time.sleep(random.random() / 1000)                          # finish out of order
+            return data[start:end + 1]
+    for chunk, streams in ((1000, 4), (3, 7), (20_000, 2), (10_007, 1)):
+        assert hasher.parallel_md5(Blob(), len(data), chunk, streams) == (md5(data), len(data))
+    assert hasher.parallel_md5(Blob(), len(data) + 5, 1000, 3)[0] is None   # short object: no checksum
+
+
+# ---------------------------------------------------------------------- sample sheets
+
+def test_sample_sheet_parsing():
+    from igi_automaton.worker import samplesheets as ss
+    assert ss.is_sheet_name("D/sample_sheet.tsv") and ss.is_sheet_name("D/SampleSheet.csv") and ss.is_sheet_name("D/x.sample_map.tsv")
+    assert not ss.is_sheet_name("D/md5sums.txt") and not ss.is_sheet_name("D/sample_sheet.tsv.md5")
+    text = ("# a comment\nFile\tOutput_ID\tlims_number\tlibrary_type\tnotes\n"
+            "000065/wes_R?.fastq.gz\tSQ00001\t000065\tad-wes-tumor\tx\n"
+            "/abs/outside.fastq.gz\tSQ00002\t\t\t\n"
+            "000065/wgs_R1.fastq.gz\tSQ2\t\t\t\n"
+            "000065/wgs_R2.fastq.gz\tSQ00003\t65\t\t\n")
+    entries, problems = ss.parse("D/sub/sample_sheet.tsv", text)
+    assert [(e.pattern, e.output_id, e.lims_number, e.library_type) for e in entries] == [
+        ("D/sub/000065/wes_R?.fastq.gz", "SQ00001", "000065", "ad-wes-tumor"), ("D/sub/000065/wgs_R2.fastq.gz", "SQ00003", None, None)]
+    assert len(problems) == 3
+    assert ss.parse("D/samplesheet.csv", "file,output_id\na.bam,SQ00004\n")[0][0].pattern == "D/a.bam"
+    assert ss.parse("D/samplesheet.csv", "name,id\na.bam,SQ00004\n") == ([], ["the header needs a file column and an output_id column"])
+    two = ss.parse("D/sample_sheet.tsv", "file\toutput_id\n*.bam\tSQ00001\nx.bam\tSQ00002\n")[0]
+    got, problems = ss.assign(["D/x.bam", "D/y.bam", "D/z.fastq.gz"], two)
+    assert {p: e.output_id for p, e in got.items()} == {"D/y.bam": "SQ00001"} and len(problems) == 1
+
+
+def test_a_sample_sheet_added_later_maps_files_to_their_libraries(world):
+    w = world
+    tube = w.lims.tube() if w.lims.name == "real" else "000042"
+    gex, tcr = w.lims.submit([("SQ00001", tube, "ar-gex-tumor"), ("SQ00002", tube, "ar-tcr-tumor")])
+    named = {f"{tube}/GEX_R1.fastq.gz": R1, f"{tube}/GEX_R2.fastq.gz": R2,
+             f"{tube}/TCR_R1.fastq.gz": R1 + b"g", f"{tube}/TCR_R2.fastq.gz": R2 + b"g"}
+    for rel, data in named.items():
+        w.upload(rel, data)
+    out = w.upload("md5sums.txt", md5sums(**named))
+    assert out.state == "awaiting_association" and out.proposals == 2
+    assert {p.get("library_id") for p in w.lims.proposals_of("d-0001")}.isdisjoint({gex, tcr})   # one tube, two ILM libraries
+    sheet = (f"file\toutput_id\tlims_number\tlibrary_type\n"
+             f"{tube}/GEX_R?.fastq.gz\tSQ00001\t{tube}\tar-gex-tumor\n"
+             f"{tube}/TCR_R1.fastq.gz\tSQ00002\t\t\n{tube}/TCR_R2.fastq.gz\tSQ00002\t\t\n").encode()
+    out = w.upload("sample_sheet.tsv", sheet)
+    assert out.state == "receiving"                                      # not checksummed yet: waits
+    out = w.upload("sample_sheet.tsv.md5", f"{md5(sheet)}  sample_sheet.tsv\n".encode())
+    assert out.state == "awaiting_association" and out.proposals == 2
+    props = w.lims.proposals_of("d-0001")
+    files = {p["library_id"]: sorted(p["files"]) for p in props}
+    assert files[gex] == [f"{D}/{tube}/GEX_R1.fastq.gz", f"{D}/{tube}/GEX_R2.fastq.gz"]
+    assert files[tcr] == [f"{D}/{tube}/TCR_R1.fastq.gz", f"{D}/{tube}/TCR_R2.fastq.gz"]
+    if w.lims.name == "fake":
+        assert {p["evidence"] for p in props} == {"sample_sheet"}
+    assert files_of(w)[f"{D}/sample_sheet.tsv"]["state"] == "promoted"   # kept with the delivery, not associated
+
+
+def test_a_sample_sheet_that_contradicts_the_library_is_not_used():
+    from igi_automaton import contracts
+    from igi_automaton.worker import samplesheets as ss
+    types = {t["code"]: t for t in contracts.library_types()}
+    libs = [{"library_id": 1, "state": "submitted", "delivery_id": None, "output_id": "SQ00001", "submitted_tube": "000065",
+             "lims_number": "000065", "library_type": "ad-wes-tumor"}]
+    reads = [{"incoming_path": "D/a_R1.fastq.gz"}, {"incoming_path": "D/a_R2.fastq.gz"}]
+    for extra, matched in (("\t000065\tad-wes-tumor", True), ("\t000065\tad-wgs-tumor", False), ("\t000066\t", False)):
+        entries = ss.parse("D/sample_sheet.tsv", f"file\toutput_id\tlims_number\tlibrary_type\na_R?.fastq.gz\tSQ00001{extra}\n")[0]
+        sheet, _ = ss.assign([r["incoming_path"] for r in reads], entries)
+        [p] = propose(reads, libs, types, sheet)
+        assert (p.get("library_id") == 1) is matched
+        assert p["evidence"] == ("sample_sheet" if matched else "none")
+    # a name that carries another output ID wins over nothing: the two disagree, so a person decides
+    entries = ss.parse("D/sample_sheet.tsv", "file\toutput_id\nSQ00009_R?.fastq.gz\tSQ00001\n")[0]
+    reads = [{"incoming_path": "D/SQ00009_R1.fastq.gz"}, {"incoming_path": "D/SQ00009_R2.fastq.gz"}]
+    sheet, _ = ss.assign([r["incoming_path"] for r in reads], entries)
+    [p] = propose(reads, libs, types, sheet)
+    assert "library_id" not in p and p["evidence"] == "none"

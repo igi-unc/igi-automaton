@@ -106,6 +106,7 @@ templates:
           run_failed: "a run failed"
           run_stale: "a run stopped reporting"
           missing_slack_id: "a user has no Slack ID"
+          checksum_failed: "a file could not be checksummed"
     text: "Task {task_id} needs a person: {kind}."
     mention: [task_assignees]
     thread: "task:{task_id}"
@@ -121,5 +122,29 @@ templates:
       reminder: {type: count}
     text: "Reminder {reminder}: task {task_id} is still open: {kind}."
     mention: [task_assignees]
+    thread: "task:{task_id}"
+    link: "/tasks/{task_id}"
+
+  task_assigned:
+    description: A person assigned an open task to someone, or took it. Posted by the LIMS outbox (GET /api/notifications?state=claimed).
+    fields:
+      task_id: {type: task_id}
+      kind:
+        type: choice
+        choices: *task_kinds
+    text: "Task {task_id} is now yours: {kind}."
+    mention: [task_owner]
+    thread: "task:{task_id}"
+    link: "/tasks/{task_id}"
+
+  task_ping:
+    description: A person asked for attention on an open task now (rate-limited in the LIMS). Mentions its owner, or its assignees when it has none.
+    fields:
+      task_id: {type: task_id}
+      kind:
+        type: choice
+        choices: *task_kinds
+    text: "Task {task_id} needs attention now: {kind}."
+    mention: [task_owner]
     thread: "task:{task_id}"
     link: "/tasks/{task_id}"

@@ -238,6 +238,60 @@
         "worker": {
           "type": "string",
           "pattern": "^[a-z0-9.-]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$"
+        },
+        "runner_raft": {
+          "description": "The RAFT runner (WP6): the Batch head job's image.",
+          "type": "string",
+          "pattern": "^[a-z0-9.-]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "checksums": {
+      "description": "Checksums of uploads Cloud Storage stores without an MD5 (parts uploads). Small ones are read in the worker's tick; larger ones by a Batch job on the batch network.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "inline_max_bytes": {"description": "Read in the tick up to this size. Default 1 GiB.", "type": "integer", "minimum": 0},
+        "inline_budget_bytes": {"description": "At most this much read in the tick per delivery pass. Default 4 GiB.", "type": "integer", "minimum": 0},
+        "machine_type": {"description": "Default e2-standard-4.", "type": "string", "pattern": "^[a-z0-9-]+$"},
+        "max_run_hours": {"description": "Default 12.", "type": "integer", "minimum": 1}
+      }
+    },
+    "batch": {
+      "description": "Where runs execute on Google Batch (WP6). Head jobs and their task jobs use this network. Task VMs pull container images and the head job clones RAFT modules from gitlab.com, so the subnet needs outbound access (Cloud NAT) unless every image is mirrored. Omit to use the project's default network.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "network": {
+          "type": "string",
+          "pattern": "^projects/[a-z0-9-]+/global/networks/[a-z0-9-]+$"
+        },
+        "subnetwork": {
+          "type": "string",
+          "pattern": "^projects/[a-z0-9-]+/regions/[a-z0-9-]+/subnetworks/[a-z0-9-]+$"
+        },
+        "use_private_address": {
+          "description": "VMs get no external IP. Default true.",
+          "type": "boolean"
+        },
+        "spot_tasks": {
+          "description": "Task jobs run on spot VMs; the head job never does. Default true.",
+          "type": "boolean"
+        },
+        "head_machine_type": {
+          "description": "Default e2-standard-2.",
+          "type": "string",
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "max_task_cpus": {
+          "description": "Largest CPU request a task may make (RAFT --max-cpus).",
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_task_memory_gb": {
+          "description": "Largest memory request a task may make (RAFT --max-mem).",
+          "type": "integer",
+          "minimum": 1
         }
       }
     }

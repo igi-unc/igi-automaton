@@ -89,7 +89,7 @@ class FakeLims:
             t = self.tasks.get(body["dedupe_key"])
             if t:
                 return 200, t
-            t = {"task_id": f"t-{len(self.tasks) + 1:06d}", "state": "open", **body}
+            t = {"task_id": f"t-{len(self.tasks) + 1:06d}", "state": "open", "owner": None, "snoozed_until": None, **body}
             self.tasks[body["dedupe_key"]] = t
             return 201, t
         raise AssertionError(f"FakeLims has no {method} {path}")

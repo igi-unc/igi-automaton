@@ -19,7 +19,8 @@ from datetime import datetime, timezone
 from typing import Callable
 
 from .. import contracts
-from . import manifests
+from . import manifests, samplesheets
+from .checksums import Checksums, Pending
 from .lims import Conflict, Lims
 from .settings import Settings
 from .storage import Gone, ObjectInfo, SourceChanged, Storage
@@ -61,12 +62,15 @@ class Outcome:
     promoted: list[str] = field(default_factory=list)
     tasks: list[str] = field(default_factory=list)
     proposals: int = 0
+    hashing: int = 0                     # files a hash job is reading
     note: str = ""
 
 
 class Ingest:
-    def __init__(self, settings: Settings, lims: Lims, storage: Storage, clock: Callable[[], datetime] = utcnow):
+    def __init__(self, settings: Settings, lims: Lims, storage: Storage, clock: Callable[[], datetime] = utcnow,
+                 checksums: Checksums | None = None):
         self.s, self.lims, self.storage, self.clock = settings, lims, storage, clock
+        self.checksums = checksums or Checksums(settings, storage)     # without Batch, large parts-uploads fail
         self.incoming = settings.buckets["incoming"]
         self.data = settings.buckets["data"]
 
@@ -124,35 +128,51 @@ class Ingest:
         updates: dict[str, dict] = {}
         promote: list[str] = []
 
+        # Checksums first, together: most come from Cloud Storage; large parts-uploads go to hash jobs.
+        need = []
+        for path, o in objs.items():
+            k = known.get(path)
+            if (k and k["state"] == "promoted") or path in manifest_paths:
+                continue
+            if k is not None and k["generation"] == o.generation and k.get("computed_md5"):
+                continue
+            if path in listed or unverified:
+                need.append(o)
+        hashed, pending = self.checksums.compute(self.incoming, need, did) if need else ({}, Pending())
+        waiting = set(pending.started + pending.running + pending.failed)
+
         for path, o in sorted(objs.items()):
             k = known.get(path)
             if k and k["state"] == "promoted":
                 continue                           # final; a later upload to the same path needs a new delivery
             is_manifest = path in manifest_paths
             same = k is not None and k["generation"] == o.generation
-            computed = k["computed_md5"] if same else None
+            computed = (k["computed_md5"] if same else None) or hashed.get(o.name)
             vendor_md5, mpath = listed.get(path, (None, None))
+            if computed is None and o in need and o.name not in waiting:
+                continue                           # replaced while reading; the next pass sees the new version
             if is_manifest:
                 state = "landed"
             elif vendor_md5 is None:
                 state = "unlisted"
+            elif computed is None:
+                state = "landed"                   # a hash job is reading it
             else:
-                if computed is None:
-                    try:
-                        computed = self.storage.md5(self.incoming, o.name, o.generation)
-                    except Gone:
-                        continue                   # replaced while reading; the next pass sees the new version
                 state = "verified" if computed == vendor_md5 else "mismatch"
             row = {"incoming_path": path, "generation": o.generation, "size": o.size, "state": state,
                    "is_reads": bool(READS.search(path)) and not is_manifest, "computed_md5": computed,
                    "vendor_md5": vendor_md5, "manifest_path": mpath}
             if not same or any(k.get(f) != row[f] for f in ("state", "computed_md5", "vendor_md5", "manifest_path")):
                 updates[path] = row
-            if state == "verified" or (unverified and state == "unlisted"):
+            if state == "verified" or (unverified and state == "unlisted" and computed is not None):
                 promote.append(path)
             if state == "mismatch":
                 out.tasks += self._task("file_mismatch", {"type": "delivery_file", "id": f"{did}/{path}"},
                                         _key("file_mismatch", did, _path_hash(path)))
+
+        if pending.failed:
+            out.tasks += self._task("checksum_failed", {"type": "delivery", "id": did}, _key("checksum_failed", did))
+        out.hashing = len(pending.started) + len(pending.running)
 
         if updates:
             self.lims.put_files(did, list(updates.values()))
@@ -278,7 +298,7 @@ class Ingest:
         t = self.s.timeouts
 
         if all_promoted and (manifest_paths or unverified) and not missing:
-            if state != "awaiting_association":
+            if state != "awaiting_association" or out.promoted:   # a file added later (a sample sheet): propose again
                 out.proposals = self._propose(did)
                 state = self.lims.set_delivery_state(did, "awaiting_association")["state"]
             return state
@@ -310,9 +330,36 @@ class Ingest:
             return 0
         open_libs = [lib for lib in self.lims.libraries(["submitted", "proposed"])
                      if lib["state"] == "submitted" or lib["delivery_id"] == did]
-        proposals = propose(reads, open_libs, {t["code"]: t for t in contracts.library_types()})
+        sheet = self._sheet(detail, [f["incoming_path"] for f in reads])
+        proposals = propose(reads, open_libs, {t["code"]: t for t in contracts.library_types()}, sheet)
         self.lims.put_proposals(did, proposals)
         return len(proposals)
+
+
+    def _sheet(self, detail: dict, paths: list[str]) -> dict[str, "samplesheets.Entry"]:
+        """Read files the delivery's promoted sample sheets map to output IDs."""
+        entries = []
+        for f in detail["files"]:
+            if not samplesheets.is_sheet_name(f["incoming_path"]) or f["state"] != "promoted" or not f.get("data_uri"):
+                continue
+            bucket, _, name = f["data_uri"][5:].partition("/")
+            info = self.storage.stat(bucket, name)
+            if info is None:
+                continue
+            try:
+                text = self.storage.read_text(bucket, name, info.generation, samplesheets.MAX_SHEET_BYTES)
+            except Gone:
+                continue
+            found, problems = samplesheets.parse(f["incoming_path"], text)
+            entries += found
+            if problems:
+                log.warning("sample sheet has %d unusable row(s)", len(problems))
+        if not entries:
+            return {}
+        out, problems = samplesheets.assign(paths, entries)
+        if problems:
+            log.warning("sample sheets disagree about %d file(s); left for the person confirming", len(problems))
+        return out
 
 
 # ---------------------------------------------------------------------- matching (pure)
@@ -342,15 +389,26 @@ def stem(path: str) -> str:
     return posixpath.join(posixpath.dirname(path), s)
 
 
-def propose(reads: list[dict], open_libs: list[dict], types: dict[str, dict]) -> list[dict]:
+def propose(reads: list[dict], open_libs: list[dict], types: dict[str, dict], sheet: dict | None = None) -> list[dict]:
     """Group reads files into libraries and match each group to a submitted library when the evidence
-    is exact: an output ID in the path, or a LIMS number with exactly one submitted library of a
-    compatible platform. Unsure fields stay null for the person confirming."""
+    is exact: an output ID in the path or given by a sample sheet, or a LIMS number with exactly one
+    submitted library of a compatible platform. Unsure fields stay null for the person confirming."""
+    sheet = sheet or {}
     groups: dict[str, list[str]] = {}
+    from_sheet: dict[str, list] = {}
     for f in sorted(reads, key=lambda f: f["incoming_path"]):
         path = f["incoming_path"]
         ids = OUTPUT_ID.findall(path)
-        key = f"oid:{ids[-1]}" if ids else f"stem:{stem(path)}"
+        e = sheet.get(path)
+        if ids and e is not None and e.output_id != ids[-1]:
+            key = f"stem:{stem(path)}"             # the name and the sheet disagree: a person decides
+        elif ids:
+            key = f"oid:{ids[-1]}"
+        elif e is not None:
+            key = f"oid:{e.output_id}"
+            from_sheet.setdefault(key, []).append(e)
+        else:
+            key = f"stem:{stem(path)}"
         groups.setdefault(key, []).append(path)
 
     by_output = {lib["output_id"]: lib for lib in open_libs if lib.get("output_id")}
@@ -365,8 +423,12 @@ def propose(reads: list[dict], open_libs: list[dict], types: dict[str, dict]) ->
         prop = {"files": paths, "lims_number": None, "library_type": None, "evidence": "none"}
         if key.startswith("oid:"):
             oid = key[4:]
-            prop["evidence"] = "output_id"
+            prop["evidence"] = "sample_sheet" if key in from_sheet else "output_id"
             lib = by_output.get(oid)
+            if lib and not _sheet_agrees(lib, from_sheet.get(key, [])):
+                prop["evidence"] = "none"            # the sheet's tube or type contradicts the library: a person decides
+                out.append(prop)
+                continue
             if lib and lib["library_id"] not in taken:
                 prop["library_id"] = lib["library_id"]
                 taken.add(lib["library_id"])
@@ -388,3 +450,12 @@ def propose(reads: list[dict], open_libs: list[dict], types: dict[str, dict]) ->
                 prop["lims_number"] = n
         out.append(prop)
     return out
+
+
+def _sheet_agrees(lib: dict, entries: list) -> bool:
+    for e in entries:
+        if e.library_type and e.library_type != lib.get("library_type"):
+            return False
+        if e.lims_number and e.lims_number not in {lib.get("lims_number"), lib.get("submitted_tube")}:
+            return False
+    return True

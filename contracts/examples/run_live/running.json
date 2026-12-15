@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "run_id": "r-000001",
+  "updated": "2026-12-12T15:04:05Z",
+  "console": [
+    "executor >  google-batch (12)",
+    "[3f/9a1c2e] process > quick_qc:qc_peek_remote (SQ00001) [100%] 1 of 1 ✔",
+    "[a2/77b0d4] process > quick_qc:qc_coverage (SQ00002)    [ 50%] 1 of 2"
+  ],
+  "console_lines": 214,
+  "tasks": [
+    {"name": "quick_qc:qc_peek_remote (SQ00001)", "status": "COMPLETED", "exit": "0", "duration": "2m 3s", "submit": "2026-12-12 14:58:01.120"},
+    {"name": "quick_qc:qc_coverage (SQ00002)", "status": "RUNNING", "submit": "2026-12-12 15:01:44.010"}
+  ],
+  "task_counts": {"COMPLETED": 1, "RUNNING": 1}
+}

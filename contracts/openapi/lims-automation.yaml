@@ -433,6 +433,9 @@ paths:
         (give a detail_code); queued or running -> cancelled only after a person requested it
         (cancel_requested). workflows_uri and results_uri may be set while queued only.
         Final states are never changed. Inputs cannot be changed.
+        progress is the runner's latest task count and message (run_status detail), sent while the run
+        is running and with its move to succeeded or failed; the LIMS stamps progress.updated. It is for
+        the LIMS pages only and never reaches Slack.
       requestBody:
         required: true
         content:
@@ -568,6 +571,34 @@ paths:
         '400': {$ref: '#/components/responses/Invalid'}
         '401': {$ref: '#/components/responses/Unauthorized'}
 
+    get:
+      operationId: listNotifications
+      x-addition: true
+      summary: Notices waiting to be posted.
+      description: |
+        Some notices are recorded by the LIMS itself when a person acts (task_assigned, task_ping), so no
+        worker claimed them. The worker lists claimed notices, posts each one older than a minute, and
+        reports it with PATCH like its own. Until Slack is set up they stay claimed and the LIMS shows them
+        as waiting.
+      parameters:
+        - name: state
+          in: query
+          required: true
+          schema: {const: claimed}
+      responses:
+        '200':
+          description: Claimed notices, oldest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [notifications]
+                properties:
+                  notifications:
+                    type: array
+                    items: {$ref: '#/components/schemas/Notification'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
   /api/notifications/{notification_id}:
     parameters:
       - name: notification_id
@@ -678,7 +709,7 @@ components:
     TaskKind:
       enum: [delivery_incomplete, delivery_no_manifest, file_mismatch, file_unlisted, promotion_failed,
              identity_failed, duplicate_library_type, library_withdrawn, library_blocked, run_failed,
-             run_stale, missing_slack_id]
+             run_stale, missing_slack_id, checksum_failed]
 
     Error:
       type: object
@@ -892,6 +923,26 @@ components:
         eligible_set_changed_at:
           description: When the set of eligible libraries last changed (launch condition 3).
           oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]
+        hla_alleles:
+          x-addition: true
+          description: Recorded class I HLA alleles (six, HLA-A*02:01 form), or null.
+          oneOf: [{type: array, items: {type: string}}, {type: 'null'}]
+        hla_class_ii_alleles:
+          x-addition: true
+          description: Recorded class II HLA alleles (HLA-DRB1*15:01 form), or null.
+          oneOf: [{type: array, items: {type: string}}, {type: 'null'}]
+        sex:
+          x-addition: true
+          description: Recorded sex. QC compares it with the sex each DNA library's reads show (identity.sex_recorded).
+          enum: [female, male, unknown, null]
+        tumor_type:
+          x-addition: true
+          description: Recorded tumor type, free text, or null.
+          type: [string, 'null']
+        oncotree_code:
+          x-addition: true
+          description: Recorded OncoTree code, or null.
+          type: [string, 'null']
 
     LibraryPatch:
       type: object
@@ -927,7 +978,7 @@ components:
       type: object
       required: [run_id, workflow, version, runner, participant, attempt, input_library_ids, idempotency_key,
                  trigger, state, batch_job_id, workflows_uri, results_uri, supersedes, bypass_ids,
-                 cancel_requested, flagged, created_at, started, ended, detail_code]
+                 cancel_requested, flagged, created_at, started, ended, detail_code, progress]
       properties:
         run_id: {$ref: '#/components/schemas/RunId'}
         workflow: {$ref: '#/components/schemas/WorkflowName'}
@@ -949,6 +1000,11 @@ components:
           type: array
           items: {$ref: '#/components/schemas/BypassId'}
         cancel_requested: {type: boolean}
+        fresh:
+          description: >-
+            A retry asked to start from scratch: its own engine project, nothing reused. Otherwise a retry
+            resumes in the project of the attempt before it. Absent from LIMS versions before it; read as false.
+          type: boolean
         flagged:
           description: An input library was later withdrawn or blocked.
           type: boolean
@@ -956,6 +1012,36 @@ components:
         started: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
         ended: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
         detail_code: {type: [string, 'null'], pattern: '^[a-z][a-z0-9_]{1,63}$'}
+        progress: {oneOf: [{$ref: '#/components/schemas/RunProgress'}, {type: 'null'}]}
+
+    RunProgress:
+      description: The runner's last reported task count and message, and when the LIMS recorded it.
+      type: object
+      required: [tasks_completed, tasks_total, tasks_cached, message, phase, updated]
+      properties:
+        tasks_completed: {type: integer, minimum: 0}
+        tasks_total: {type: [integer, 'null'], minimum: 0}
+        tasks_cached: {type: integer, minimum: 0}
+        message: {type: [string, 'null'], maxLength: 500}
+        phase: {$ref: '#/components/schemas/RunPhase'}
+        updated: {$ref: '#/components/schemas/Timestamp'}
+
+    RunPhase:
+      description: |
+        Where a running run is: `engine` while the workflow's tasks run, `summarizing` once the engine
+        has finished and the runner is collecting and publishing the results.
+      enum: [engine, summarizing]
+
+    RunProgressPatch:
+      type: object
+      additionalProperties: false
+      required: [tasks_completed]
+      properties:
+        tasks_completed: {type: integer, minimum: 0}
+        tasks_total: {type: integer, minimum: 0, description: Omit while the engine does not know it yet.}
+        tasks_cached: {type: integer, minimum: 0}
+        message: {type: string, maxLength: 500}
+        phase: {$ref: '#/components/schemas/RunPhase'}
 
     RunPatch:
       type: object
@@ -969,6 +1055,7 @@ components:
         started: {$ref: '#/components/schemas/Timestamp'}
         ended: {$ref: '#/components/schemas/Timestamp'}
         detail_code: {type: string, pattern: '^[a-z][a-z0-9_]{1,63}$'}
+        progress: {$ref: '#/components/schemas/RunProgressPatch'}
 
     TaskCreate:
       type: object
@@ -986,7 +1073,7 @@ components:
 
     Task:
       type: object
-      required: [task_id, kind, subject, dedupe_key, state, assignees, created, closed, reminders_sent, last_reminded_at]
+      required: [task_id, kind, subject, dedupe_key, state, assignees, owner, snoozed_until, created, closed, reminders_sent, last_reminded_at]
       properties:
         task_id: {$ref: '#/components/schemas/TaskId'}
         kind: {$ref: '#/components/schemas/TaskKind'}
@@ -997,6 +1084,12 @@ components:
           description: LIMS usernames resolved from the assignee roles.
           type: array
           items: {type: string}
+        owner:
+          description: The LIMS username a person assigned the task to, or null. Reminders mention the owner when set.
+          oneOf: [{type: string}, {type: 'null'}]
+        snoozed_until:
+          description: A person snoozed the task until this time. Send no reminder before it; the task stays open.
+          oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]
         created: {$ref: '#/components/schemas/Timestamp'}
         closed: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
         reminders_sent: {type: integer, minimum: 0}

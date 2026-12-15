@@ -94,3 +94,34 @@ class Lims:
     def open_task(self, kind: str, subject: dict, dedupe_key: str, roles: list[str]) -> dict:
         return self._call("POST", "/tasks", {"kind": kind, "subject": subject, "dedupe_key": dedupe_key,
                                              "assignee_roles": roles}, what=f"open task {kind}")
+
+    def set_library_state(self, library_id: int, state: str, run_id: str | None = None,
+                          reason_code: str | None = None) -> dict:
+        body = {"state": state}
+        if run_id:
+            body["run_id"] = run_id
+        if reason_code:
+            body["reason_code"] = reason_code
+        return self._call("PATCH", f"/libraries/{library_id}", body, what=f"library state {state}")
+
+    def participant_libraries(self, participant: str) -> dict:
+        return self._call("GET", f"/participants/{participant}/libraries")
+
+    # runs
+    def runs(self, states: list[str] | None = None, workflow: str | None = None, participant: str | None = None) -> list[dict]:
+        params = {k: v for k, v in (("state", ",".join(states or [])), ("workflow", workflow),
+                                    ("participant", participant)) if v}
+        return self._call("GET", "/runs", params=params)["runs"]
+
+    def create_run(self, body: dict) -> dict:
+        return self._call("POST", "/runs", body, what=f"create {body.get('workflow')} run")
+
+    def update_run(self, run_id: str, body: dict) -> dict:
+        return self._call("PATCH", f"/runs/{run_id}", body, what=f"update run {run_id}")
+
+    def automation_state(self) -> dict:
+        return self._call("GET", "/automation/state")
+
+    # QC results (the existing seq-QC endpoint, per tube)
+    def post_qc(self, lims_number: str, body: dict) -> dict:
+        return self._call("POST", f"/samples/{lims_number}/qc", body, what="post QC results")

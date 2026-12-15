@@ -32,9 +32,9 @@
         },
         "text": {"description": "Uses {field} placeholders only.", "type": "string", "minLength": 1, "maxLength": 300},
         "mention": {
-          "description": "Who the LIMS resolves to <@SLACK_ID> mentions.",
+          "description": "Who the LIMS resolves to <@SLACK_ID> mentions. task_owner is the task's owner, or its assignees when it has none.",
           "type": "array", "uniqueItems": true,
-          "items": {"enum": ["subscribers_deliveries", "subscribers_runs", "confirmers", "admins", "task_assignees"]}
+          "items": {"enum": ["subscribers_deliveries", "subscribers_runs", "confirmers", "admins", "task_assignees", "task_owner"]}
         },
         "thread": {"description": "Thread key; messages with the same key share a Slack thread.", "type": "string", "pattern": "^[a-z]+(:\\{[a-z_]+\\}|:[a-z]+)+$"},
         "link": {"description": "LIMS path, opaque ids only.", "type": "string", "pattern": "^/(deliveries|runs|tasks|participants)/\\{[a-z_]+\\}$"}

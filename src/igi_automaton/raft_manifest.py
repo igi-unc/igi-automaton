@@ -53,7 +53,9 @@ def build(spec: dict, types: dict[str, dict] | None = None) -> str:
     types = types or {t["code"]: t for t in contracts.library_types()}
     names = run_names(spec["libraries"])
     seen: set[str] = set()
-    rows = ["\t".join(COLUMNS)]
+    alleles = ",".join(spec.get("hla_alleles") or [])
+    columns = COLUMNS + (["Alleles"] if alleles else [])   # a patient's genotype goes on every row, as RAFT requires
+    rows = ["\t".join(columns)]
     for lib in spec["libraries"]:
         t = types[lib["library_type"]]
         basenames = [staged_name(lib, f["uri"]) for f in lib["files"]]
@@ -61,10 +63,31 @@ def build(spec: dict, types: dict[str, dict] | None = None) -> str:
             if b in seen:
                 raise ValueError("two libraries in one run have files with the same name")
             seen.add(b)
-        row = {"Patient_Name": spec["participant"], "Dataset": DATASET, "Run_Name": names[lib["library_id"]],
-               "File_Prefix": file_prefix(basenames), "Sequencing_Method": SEQUENCING_METHOD[t["assay"]],
-               "Normal": "TRUE" if t["role"] == "N" else "FALSE", "Group": "T0", "Platform": PLATFORM[t["platform"]],
-               "Read_Type": "short-read" if t["platform"] == "ILM" else "long-read",
-               "Sample_Type": "normal" if t["role"] == "N" else "tumor"}
-        rows.append("\t".join(row[c] for c in COLUMNS))
+        row = {**_describe(spec["participant"], names[lib["library_id"]], t),
+               "File_Prefix": file_prefix(basenames), "Group": "T0", "Alleles": alleles}
+        rows.append("\t".join(row[c] for c in columns))
+    return "\n".join(rows) + "\n"
+
+
+def _describe(participant: str, run_name: str, t: dict) -> dict:
+    """The manifest columns that say what a library is."""
+    return {"Patient_Name": participant, "Dataset": DATASET, "Run_Name": run_name,
+            "Sequencing_Method": SEQUENCING_METHOD[t["assay"]], "Normal": "TRUE" if t["role"] == "N" else "FALSE",
+            "Platform": PLATFORM[t["platform"]], "Read_Type": "short-read" if t["platform"] == "ILM" else "long-read",
+            "Sample_Type": "normal" if t["role"] == "N" else "tumor"}
+
+
+PRIOR_COLUMNS = ["Dataset", "Patient_Name", "Run_Name", "Sequencing_Method", "Normal", "Sample_Type", "Platform",
+                 "Read_Type", "somalier_extract", "pileup", "Label"]
+
+
+def prior_samples(participant: str, priors: list[dict], types: dict[str, dict] | None = None) -> str:
+    """quick-qc's prior_samples.tsv: one row per earlier library, {library_type, run_name (its Run_Name in the run
+    that QC'd it, which names its identity files), somalier_extract, pileup (or None), label}."""
+    types = types or {t["code"]: t for t in contracts.library_types()}
+    rows = ["\t".join(PRIOR_COLUMNS)]
+    for p in priors:
+        row = {**_describe(participant, p["run_name"], types[p["library_type"]]),
+               "somalier_extract": p["somalier_extract"], "pileup": p.get("pileup") or "", "Label": p.get("label") or ""}
+        rows.append("\t".join(row[c] for c in PRIOR_COLUMNS))
     return "\n".join(rows) + "\n"

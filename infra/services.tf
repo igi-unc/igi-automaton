@@ -159,6 +159,11 @@ resource "google_cloud_run_v2_service" "lims" {
         name  = "LIMS_ATTACHMENT_BUCKET"
         value = google_storage_bucket.b["attachments"].name
       }
+      env {
+        # The run page reads each run's live view (<results_uri>_run/live.json) with the service's identity.
+        name  = "LIMS_RUN_FILES"
+        value = "gcs"
+      }
       dynamic "env" {
         # Base of the links in Slack notices. Without it the LIMS uses the URL the worker called.
         for_each = try(local.env.lims.url, null) == null ? {} : { LIMS_PUBLIC_URL = local.env.lims.url }
@@ -238,6 +243,10 @@ resource "google_cloud_run_v2_service" "worker" {
       env {
         name  = "IGI_RUNNER_SERVICE_ACCOUNT"
         value = local.identity["runner"]
+      }
+      env {
+        name  = "IGI_HASHER_SERVICE_ACCOUNT"
+        value = local.identity["hasher"]
       }
       env {
         name  = "IGI_POLL_INCOMING"

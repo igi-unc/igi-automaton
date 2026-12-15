@@ -536,7 +536,7 @@ def test_a_failed_qc_run_returns_its_libraries_and_opens_a_task(loop):
 
 
 @needs_lims
-def test_a_person_launches_rna_quant_and_pause_holds_automatic_runs(loop):
+def test_a_person_launches_a_workflow_and_pause_holds_automatic_runs(loop):
     lims, runs, gcs, batch = loop
     lid = confirmed_library(lims)
     lims.person.post("/automation/pause", json={"reason": "test"})
@@ -549,11 +549,11 @@ def test_a_person_launches_rna_quant_and_pause_holds_automatic_runs(loop):
     batch.states[run["batch_job_id"]] = B.SUCCEEDED
     runs.tick()
     lims.person.post(f"/libraries/{lid}/bypass", json={"gate": "qc_status", "reason": "test"})
-    r = lims.person.post("/runs/launch", json={"participant": "P101", "workflow": "rna_quant", "reason": "slice"})
+    r = lims.person.post("/runs/launch", json={"participant": "P101", "workflow": "lens", "reason_code": "R006"})
     assert r.status_code == 200, r.get_json()
     assert runs.tick().launched == 1
     r2 = get(lims, f"/runs/{r.get_json()['run_id']}")
-    assert r2["state"] == "running" and batch.jobs[r2["batch_job_id"]].labels["igi-workflow"] == "rna-quant"
+    assert r2["state"] == "running" and batch.jobs[r2["batch_job_id"]].labels["igi-workflow"] == "lens"
     assert get(lims, "/participants/P101/libraries")["libraries"][0]["state"] == "eligible"   # not moved by non-QC runs
 
 

@@ -263,6 +263,8 @@ class Runs:
                        ("max_task_memory_gb", "IGI_MAX_MEM_GB")):
             if bt.get(k):
                 vars_[var] = str(bt[k])
+        if bt.get("zones"):
+            vars_["IGI_BATCH_ZONES"] = " ".join(bt["zones"])
         sizing = {}
         m = re.fullmatch(r"[a-z0-9]+-(standard|highmem)-(\d+)", wf.get("head_machine_type") or "")
         if m:                                   # the task's request fits the machine, leaving room for Batch's agent

@@ -275,6 +275,12 @@
           "type": "string",
           "pattern": "^projects/[a-z0-9-]+/regions/[a-z0-9-]+/subnetworks/[a-z0-9-]+$"
         },
+        "zones": {
+          "description": "Zones task VMs may use, all in gcp.region. Required for Cromwell runs: Cromwell's Batch backend otherwise asks for us-central1-b, which Batch refuses outside us-central1.",
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "string", "pattern": "^[a-z]+-[a-z]+[0-9]+-[a-z]$"}
+        },
         "use_private_address": {
           "description": "VMs get no external IP. Default true.",
           "type": "boolean"

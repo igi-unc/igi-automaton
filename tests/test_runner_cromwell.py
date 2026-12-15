@@ -48,7 +48,7 @@ def spec(**over):
 
 
 ENV = {"IGI_GCP_PROJECT": "example-project", "IGI_GCP_REGION": "us-east1", "IGI_REFS_URI": f"gs://{REFS}/immunonx",
-       "IGI_BATCH_NETWORK": "projects/example-project/global/networks/lab",
+       "IGI_BATCH_NETWORK": "projects/example-project/global/networks/lab", "IGI_BATCH_ZONES": "us-east1-b us-east1-c",
        "IGI_BATCH_SUBNETWORK": "projects/example-project/regions/us-east1/subnetworks/lab",
        "IGI_BATCH_PRIVATE": "1", "IGI_BATCH_SPOT": "1",
        "IGI_RUNNER_IMAGE": "us-east1-docker.pkg.dev/example/igi/runner-cromwell@sha256:" + "d" * 64}
@@ -101,7 +101,12 @@ def test_cromwell_settings(tmp_path):
     assert f"jdbc:hsqldb:file:{tmp_path / 'db'}/cromwell;" in conf
     assert "compute-service-account = \"sa@x\"" in C.cromwell_conf(spec(), dict(ENV, IGI_BATCH_SERVICE_ACCOUNT="sa@x"), tmp_path)
     opts = C.workflow_options(spec(), ENV)
-    assert opts["default_runtime_attributes"] == {"preemptible": 1, "maxRetries": 2, "noAddress": True}
+    assert opts["default_runtime_attributes"] == {"preemptible": 1, "maxRetries": 2, "noAddress": True,
+                                                  "zones": "us-east1-b us-east1-c"}
+    with pytest.raises(ValueError, match="batch.zones"):             # Cromwell would ask for us-central1-b
+        C.workflow_options(spec(), {k: v for k, v in ENV.items() if k != "IGI_BATCH_ZONES"})
+    with pytest.raises(ValueError, match="outside us-east1"):
+        C.workflow_options(spec(), dict(ENV, IGI_BATCH_ZONES="us-east1-b us-central1-b"))
     assert opts["google_labels"]["igi-run"] == "r-000020"
     assert C.workflow_options(spec(), dict(ENV, IGI_BATCH_SPOT="0"))["default_runtime_attributes"]["preemptible"] == 0
 
@@ -231,7 +236,8 @@ def test_the_worker_starts_a_cromwell_head_job():
     env = {"gcp": {"project_id": "example-project", "region": "us-east1"},
            "buckets": {"incoming": "example-incoming", "data": DATA, "workflows": WF, "results": RES, "refs": REFS},
            "images": {"runner_cromwell": image},
-           "batch": {"subnetwork": "projects/example-project/regions/us-east1/subnetworks/igi"}}
+           "batch": {"subnetwork": "projects/example-project/regions/us-east1/subnetworks/igi",
+                     "zones": ["us-east1-b", "us-east1-c", "us-east1-d"]}}
     runs = Runs(Settings.build(env), None, FakeGcs(), B.FakeBatch())
     job = runs.head_job({"run_id": "r-000020", "attempt": 1, "workflow": "immunonx", "runner": "cromwell"},
                         f"gs://{RES}/P105/immunonx/r-000020/_run/run_spec.json")
@@ -239,3 +245,4 @@ def test_the_worker_starts_a_cromwell_head_job():
     assert job.env["IGI_REFS_URI"] == f"gs://{REFS}/immunonx" and job.env["IGI_RUN_HOURS"] == "120"
     assert job.machine_type == "e2-standard-4" and job.max_run_hours == 122
     assert (job.cpu_milli, job.memory_mib, job.env["IGI_CROMWELL_HEAP_GB"]) == (3500, 14336, "12")
+    assert job.env["IGI_BATCH_ZONES"] == "us-east1-b us-east1-c us-east1-d"

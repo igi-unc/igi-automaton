@@ -193,9 +193,22 @@ def cromwell_conf(spec: dict, env: dict, db_dir: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
+def zones(env: dict) -> str:
+    """The zones task VMs may use. A task without a zones attribute gets Cromwell's default, us-central1-b, which
+    Batch refuses for jobs in any other region, so every run sets them, all inside the Batch region."""
+    zs = (env.get("IGI_BATCH_ZONES") or "").split()
+    if not zs:
+        raise ValueError("no task zones: set batch.zones in the environment file")
+    wrong = [z for z in zs if not z.startswith(env["IGI_GCP_REGION"] + "-")]
+    if wrong:
+        raise ValueError(f"zones outside {env['IGI_GCP_REGION']}: {' '.join(wrong)}")
+    return " ".join(zs)
+
+
 def workflow_options(spec: dict, env: dict) -> dict:
     return {"default_runtime_attributes": {"preemptible": 1 if env.get("IGI_BATCH_SPOT", "1") == "1" else 0,
-                                           "maxRetries": 2, "noAddress": env.get("IGI_BATCH_PRIVATE", "1") == "1"},
+                                           "maxRetries": 2, "noAddress": env.get("IGI_BATCH_PRIVATE", "1") == "1",
+                                           "zones": zones(env)},
             "final_workflow_log_dir": join(spec["workflows_uri"], "cromwell-logs") + "/",
             "write_to_cache": True, "read_from_cache": True,
             "google_labels": {"igi-run": spec["run_id"], "igi-participant": spec["participant"].lower(),

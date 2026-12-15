@@ -37,3 +37,40 @@ Build (Cloud Build, from the repository root):
       --substitutions _IMAGE=<region>-docker.pkg.dev/<project>/<repository>/runner-raft:<tag> .
 
 then pin the digest as `images.runner_raft` in the environment file.
+
+## cromwell
+
+`runners/cromwell/Dockerfile` builds the head-job image around `igi-cromwell-runner`
+(`src/igi_automaton/runner_cromwell.py`) for WDL workflows. It holds Cromwell and womtool (checksums pinned)
+and the workflow's source tree at a release tag, checked against its commit. The first such workflow is
+ImmunoNX: wustl-oncology analysis-wdls v1.6.0, `definitions/immuno.wdl`. The workflow's entry in
+`config/workflows.yaml` names its WDL (`wdl`), an inputs template from the source tree (`inputs_template`),
+its references folder in the refs bucket (`refs`), and its head machine and time limit (`head_machine_type`,
+`run_hours`).
+
+What one run does:
+
+1. Builds the inputs from the template:
+   - every `gs://` reference keeps its path under `gs://<refs>/<refs folder>/`;
+   - reads, read groups and sample names come from the spec's tumor DNA, normal DNA and tumor RNA libraries;
+   - recorded HLA alleles become clinical alleles.
+
+   womtool checks the inputs against the WDL before any VM starts. The inputs are kept as
+   `_run/cromwell_inputs.json`.
+2. Runs Cromwell in single-workflow mode on the Google Batch backend. It uses the environment's network,
+   private addresses and spot tasks, and puts executions under `<workflows_uri>cromwell-executions/`.
+3. Rewrites `_run/status.json` and `_run/live.json` from Cromwell's job lines.
+4. Keeps Cromwell's call-cache database as `<workflows_uri>cromwell-db.tgz`, every 10 minutes and at the
+   end. A retry in the same project reuses the finished calls.
+5. On success, copies each workflow output to `<results_uri><output name>/` and writes `outputs.json` and
+   `versions.json`. The console log and Cromwell's metadata go to `_run/logs/`.
+
+The references are copied once from the Griffith lab's public reference bucket (named in the template)
+into the refs bucket: only the files the inputs template names (about 84 GB for ImmunoNX).
+
+Build:
+
+    gcloud builds submit --region <region> --config runners/cromwell/cloudbuild.yaml \
+      --substitutions _IMAGE=<region>-docker.pkg.dev/<project>/<repository>/runner-cromwell:<tag> .
+
+then pin the digest as `images.runner_cromwell` in the environment file.

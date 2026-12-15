@@ -243,7 +243,8 @@ class Runs:
         if prior_identity:
             spec["prior_identity"] = prior_identity
         contracts.validate("run_spec", spec)
-        raft_manifest.build(spec)               # refuse a spec RAFT could not run (duplicate names, unknown type)
+        if run["runner"] == "raft":
+            raft_manifest.build(spec)           # refuse a spec RAFT could not run (duplicate names, unknown type)
         return spec
 
     def head_job(self, run: dict, spec_uri: str) -> B.HeadJob:
@@ -252,8 +253,9 @@ class Runs:
         image = (env.get("images") or {}).get(f"runner_{run['runner']}")
         if not image:
             raise ValueError(f"no runner image for {run['runner']} in the environment file")
+        wf = self.wfs.get(run["workflow"]) or {}
         vars_ = {"IGI_GCP_PROJECT": env["gcp"]["project_id"], "IGI_GCP_REGION": env["gcp"]["region"],
-                 "IGI_REFS_URI": f"gs://{self.s.buckets['refs']}/{run['runner']}", "IGI_RUNNER_IMAGE": image,
+                 "IGI_REFS_URI": f"gs://{self.s.buckets['refs']}/{wf.get('refs') or run['runner']}", "IGI_RUNNER_IMAGE": image,
                  "IGI_BATCH_PRIVATE": "1" if bt.get("use_private_address", True) else "0",
                  "IGI_BATCH_SPOT": "1" if bt.get("spot_tasks", True) else "0"}
         for k, var in (("network", "IGI_BATCH_NETWORK"), ("subnetwork", "IGI_BATCH_SUBNETWORK"),
@@ -261,10 +263,20 @@ class Runs:
                        ("max_task_memory_gb", "IGI_MAX_MEM_GB")):
             if bt.get(k):
                 vars_[var] = str(bt[k])
+        sizing = {}
+        m = re.fullmatch(r"[a-z0-9]+-(standard|highmem)-(\d+)", wf.get("head_machine_type") or "")
+        if m:                                   # the task's request fits the machine, leaving room for Batch's agent
+            n, per = int(m.group(2)), 4096 if m.group(1) == "standard" else 8192
+            sizing.update(cpu_milli=n * 1000 - 500, memory_mib=n * per - 2048)
+            vars_["IGI_CROMWELL_HEAP_GB"] = str(max(2, (n * per - 2048) // 1024 - 2))
+        if wf.get("run_hours"):
+            vars_["IGI_RUN_HOURS"] = str(wf["run_hours"])
+            sizing["max_run_hours"] = int(wf["run_hours"]) + 2        # the runner stops the engine first
         return B.HeadJob(job_id=B.job_id(run["run_id"], run["attempt"]), image=image, args=["--spec", spec_uri],
                          env=vars_, labels={"app": "igi-automaton", "component": "runner", "igi-run": run["run_id"],
                                             "igi-workflow": run["workflow"].replace("_", "-")},
-                         machine_type=bt.get("head_machine_type", "e2-standard-2"), network=bt.get("network"),
+                         machine_type=wf.get("head_machine_type") or bt.get("head_machine_type", "e2-standard-2"),
+                         network=bt.get("network"), **sizing,
                          subnetwork=bt.get("subnetwork"), private=bt.get("use_private_address", True),
                          service_account=bt.get("service_account"))
 
@@ -283,10 +295,11 @@ class Runs:
                 except Conflict:
                     pass                          # already qc_running (a repeated tick)
         # the manifest goes with the move to running, so the LIMS run page shows what the engine was given
-        self.lims.update_run(run["run_id"], {"state": "running", "batch_job_id": jid, "started": now(),
-                                             "manifest": raft_manifest.build(spec),
-                                             "progress": {"tasks_completed": 0, "phase": "engine",
-                                                          "message": "starting the runner"}})
+        body = {"state": "running", "batch_job_id": jid, "started": now(),
+                "progress": {"tasks_completed": 0, "phase": "engine", "message": "starting the runner"}}
+        if run["runner"] == "raft":
+            body["manifest"] = raft_manifest.build(spec)
+        self.lims.update_run(run["run_id"], body)
         log.info("launched %s run %s as %s", run["workflow"], run["run_id"], jid)
 
     # ---------------------------------------------------------------- 3. follow

@@ -239,6 +239,11 @@
           "type": "string",
           "pattern": "^[a-z0-9.-]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$"
         },
+        "runner_cromwell": {
+          "description": "The Cromwell runner (WP11): the Batch head job's image for WDL workflows.",
+          "type": "string",
+          "pattern": "^[a-z0-9.-]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$"
+        },
         "runner_raft": {
           "description": "The RAFT runner (WP6): the Batch head job's image.",
           "type": "string",

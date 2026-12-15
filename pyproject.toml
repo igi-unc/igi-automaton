@@ -39,6 +39,7 @@ igi_automaton = ["*.yaml"]
 [project.scripts]
 igi-check-sensitive = "igi_automaton.check_sensitive:main"
 igi-raft-runner = "igi_automaton.runner_raft:main"
+igi-cromwell-runner = "igi_automaton.runner_cromwell:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

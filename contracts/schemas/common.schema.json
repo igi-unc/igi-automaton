@@ -21,11 +21,11 @@
       "type": "string", "pattern": "^[TN]-[A-Z0-9]{3,6}-[A-Z]{3,4}$"
     },
     "library_id": {"type": "integer", "minimum": 1},
-    "delivery_id": {"type": "string", "pattern": "^d-[0-9]{4,}$"},
-    "run_id": {"type": "string", "pattern": "^r-[0-9]{6,}$"},
-    "task_id": {"type": "string", "pattern": "^t-[0-9]{6,}$"},
-    "bypass_id": {"type": "string", "pattern": "^b-[0-9]{6,}$"},
-    "notification_id": {"type": "string", "pattern": "^n-[0-9]{6,}$"},
+    "delivery_id": {"type": "string", "pattern": "^dlv-[0-9]{6,}$"},
+    "run_id": {"type": "string", "pattern": "^wrk-[0-9]{6,}$"},
+    "task_id": {"type": "string", "pattern": "^tsk-[0-9]{6,}$"},
+    "bypass_id": {"type": "string", "pattern": "^byp-[0-9]{6,}$"},
+    "notification_id": {"type": "string", "pattern": "^png-[0-9]{6,}$"},
     "vendor_code": {
       "description": "Invented code for a vendor credential, e.g. VND-A. Never the vendor's name.",
       "type": "string", "pattern": "^[A-Z][A-Z0-9-]{1,15}$"

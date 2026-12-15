@@ -186,7 +186,7 @@ class Runs:
             run_name = extract[0].rsplit("/", 1)[-1][:-len(".somalier_extract.gz")].split("__")[-1]
             priors.append({"library_id": lib["library_id"], "library_type": lib["library_type"], "run_name": run_name,
                            "somalier_extract": extract[0], "pileup": pileup[0] if len(pileup) == 1 else None,
-                           "label": f"L{lib['library_id']}, QC {src['run_id']}"})
+                           "label": f"{raft_manifest.lib_name(lib)}, QC {src['run_id']}"})
         return priors
 
     def write_prior_identity(self, run: dict, results_uri: str) -> str | None:

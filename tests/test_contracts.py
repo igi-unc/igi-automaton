@@ -80,7 +80,7 @@ def test_run_spec_example_paths_follow_the_storage_layout():
     assert spec["workflows_uri"].endswith(f"/raft/{spec['workflow']}/{spec['participant']}/")
     for lib in spec["libraries"]:
         for f in lib["files"]:
-            assert re.match(r"gs://[^/]+/deliveries/d-\d{4,}/", f["uri"])
+            assert re.match(r"gs://[^/]+/deliveries/dlv-\d{6,}/", f["uri"])
 
 
 # ---------------------------------------------------------------- idempotency key
@@ -300,7 +300,7 @@ def test_task_kinds_match_notification_choices():
 # ---------------------------------------------------------------- notifications
 
 SAMPLE_VALUES = {
-    "delivery_id": "d-0042", "run_id": "r-000184", "task_id": "t-000017", "participant": "P105",
+    "delivery_id": "dlv-000042", "run_id": "wrk-000184", "task_id": "tsk-000017", "participant": "P105",
     "vendor_code": "VND-A", "lims_number": "000123", "workflow": "lens", "count": 3,
 }
 SAMPLE_ID_RE = re.compile(r"IGI-[A-Z]{2}-P\d{3}-UNC\d{3}")
@@ -332,21 +332,21 @@ def test_rendered_message_is_phi_free_and_marked_automated(name):
 
 
 def test_render_matches_the_spec_wording():
-    out = C.render("delivery_ready", {"delivery_id": "d-0042", "vendor": "VND-A", "libraries": 14},
+    out = C.render("delivery_ready", {"delivery_id": "dlv-000042", "vendor": "VND-A", "libraries": 14},
                    "https://lims.example.org")
-    assert out["text"].splitlines()[0] == "Delivery d-0042 from VND-A is ready: 14 libraries to confirm."
-    out = C.render("run_finished", {"workflow": "lens", "run_id": "r-000184", "participant": "P105",
+    assert out["text"].splitlines()[0] == "Delivery dlv-000042 from VND-A is ready: 14 libraries to confirm."
+    out = C.render("run_finished", {"workflow": "lens", "run_id": "wrk-000184", "participant": "P105",
                                     "state": "succeeded"}, "https://lims.example.org")
-    assert out["text"].splitlines()[0] == "LENS run r-000184 for P105 succeeded."
+    assert out["text"].splitlines()[0] == "LENS run wrk-000184 for P105 succeeded."
     assert out["thread_key"] == "participant:P105:lens"
 
 
 @pytest.mark.parametrize("bad", [
-    {"delivery_id": "d-0042", "vendor": "VND-A", "libraries": 14, "note": "free text"},
-    {"delivery_id": "d-0042", "vendor": "VND-A"},
+    {"delivery_id": "dlv-000042", "vendor": "VND-A", "libraries": 14, "note": "free text"},
+    {"delivery_id": "dlv-000042", "vendor": "VND-A"},
     {"delivery_id": "IGI-MP-P101-UNC316-DP0000-PF-TUM-HMD-01", "vendor": "VND-A", "libraries": 1},
-    {"delivery_id": "d-0042", "vendor": "a vendor's real name", "libraries": 1},
-    {"delivery_id": "d-0042", "vendor": "VND-A", "libraries": "14 (see sample sheet)"},
+    {"delivery_id": "dlv-000042", "vendor": "a vendor's real name", "libraries": 1},
+    {"delivery_id": "dlv-000042", "vendor": "VND-A", "libraries": "14 (see sample sheet)"},
 ])
 def test_render_rejects_untyped_or_extra_values(bad):
     with pytest.raises(C.TemplateError):
@@ -355,8 +355,8 @@ def test_render_rejects_untyped_or_extra_values(bad):
 
 def test_render_rejects_bad_mentions_and_choices():
     with pytest.raises(C.TemplateError):
-        C.render("delivery_ready", {"delivery_id": "d-0042", "vendor": "VND-A", "libraries": 1},
+        C.render("delivery_ready", {"delivery_id": "dlv-000042", "vendor": "VND-A", "libraries": 1},
                  "https://lims.example.org", ["@steven"])
     with pytest.raises(C.TemplateError):
-        C.render("run_finished", {"workflow": "lens", "run_id": "r-000184", "participant": "P105",
+        C.render("run_finished", {"workflow": "lens", "run_id": "wrk-000184", "participant": "P105",
                                   "state": "exploded"}, "https://lims.example.org")

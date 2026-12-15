@@ -37,6 +37,7 @@ import yaml
 
 from . import contracts
 from .gcs import Gcs, join
+from .raft_manifest import lib_name
 from .runner_raft import Status, now
 
 log = logging.getLogger("igi.runner")
@@ -72,8 +73,8 @@ def roles(spec: dict) -> dict[str, dict]:
         for role, prefixes in ROLES.items():
             if lib["library_type"].startswith(prefixes):
                 if role in out:
-                    raise ValueError(f"more than one {role.replace('_', ' ')} library (L{out[role]['library_id']}, "
-                                     f"L{lib['library_id']})")
+                    raise ValueError(f"more than one {role.replace('_', ' ')} library ({lib_name(out[role])}, "
+                                     f"{lib_name(lib)})")
                 out[role] = lib
     missing = [r.replace("_", " ") for r in ROLES if r not in out]
     if missing:
@@ -90,7 +91,7 @@ def sequence(lib: dict) -> dict:
     r1 = [u for u, n in zip(uris, names) if R1.search(n)]
     r2 = [u for u, n in zip(uris, names) if R2.search(n)]
     if len(uris) != 2 or len(r1) != 1 or len(r2) != 1:
-        raise ValueError(f"L{lib['library_id']}: expected one R1 and one R2 FASTQ or one BAM, found {len(uris)} file(s)")
+        raise ValueError(f"{lib_name(lib)}: expected one R1 and one R2 FASTQ or one BAM, found {len(uris)} file(s)")
     return {"fastq1": r1[0], "fastq2": r2[0]}
 
 
@@ -119,8 +120,9 @@ def inputs(spec: dict, template: dict, refs_uri: str, workflow: str = "immuno") 
         sample = f"{part}-{role.replace('_', '-')}"
         old = (template.get(k(seq_key)) or [{}])[0].get("readgroup", "@RG")
         prefix = "@RG\t" if old.startswith("@RG") else ""        # the template's form: RNA's read group has no @RG
-        rg = (f"{prefix}ID:{sample}-L{lib['library_id']}\tPU:{lib.get('output_id') or 'L%d' % lib['library_id']}\t"
-              f"SM:{sample}\tLB:{sample}-L{lib['library_id']}\tPL:Illumina\tCN:IGI")
+        lb = f"lib-{int(lib['library_id']):06d}"               # the library; PU its sequencing data (output ID)
+        rg = (f"{prefix}ID:{sample}-{lib_name(lib)}\tPU:{lib_name(lib)}\t"
+              f"SM:{sample}\tLB:{lb}\tPL:Illumina\tCN:IGI")
         out[k(seq_key)] = [{"sequence": sequence(lib), "readgroup": rg}]
         out[k(name_key)] = sample
     for key in ("clinical_mhc_classI_alleles", "clinical_mhc_classII_alleles"):
@@ -382,7 +384,7 @@ def run(spec_uri: str, gcs=None, env: dict | None = None, popen=subprocess.Popen
         return 2
     errors = list(contracts.validator("run_spec").iter_errors(spec))
     run_dir = spec_uri.rsplit("/", 1)[0]
-    status = Status(gcs, join(run_dir, "status.json"), spec.get("run_id", "r-000000"))
+    status = Status(gcs, join(run_dir, "status.json"), spec.get("run_id", "wrk-000000"))
     if errors:
         status.set("failed", code="spec_invalid", message=f"{len(errors)} problem(s) in the run spec")
         return 2

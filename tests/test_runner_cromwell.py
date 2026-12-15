@@ -31,15 +31,15 @@ TEMPLATE = {
 
 def lib(lid, typ, sq, stem):
     return {"library_id": lid, "lims_number": "0000%02d" % lid, "library_type": typ, "output_id": sq,
-            "files": [{"uri": f"gs://{DATA}/deliveries/d-0001/{stem}_R{i}.fastq.gz", "md5": MD5} for i in (1, 2)]}
+            "files": [{"uri": f"gs://{DATA}/deliveries/dlv-000001/{stem}_R{i}.fastq.gz", "md5": MD5} for i in (1, 2)]}
 
 
 def spec(**over):
-    s = {"schema_version": 1, "run_id": "r-000020", "attempt": 1, "workflow": "immunonx", "version": "1.6.0",
+    s = {"schema_version": 1, "run_id": "wrk-000020", "attempt": 1, "workflow": "immunonx", "version": "1.6.0",
          "runner": "cromwell", "participant": "P105", "idempotency_key": "c" * 64,
          "libraries": [lib(1, "ad-wes-tumor", "SQ00001", "tumor_wes"), lib(3, "nd-wes-normal", "SQ00003", "normal_wes"),
                        lib(9, "ar-rna-tumor", "SQ00009", "full_rna")],
-         "workflows_uri": f"gs://{WF}/projects/r-000020/", "results_uri": f"gs://{RES}/P105/immunonx/r-000020/",
+         "workflows_uri": f"gs://{WF}/projects/wrk-000020/", "results_uri": f"gs://{RES}/P105/immunonx/wrk-000020/",
          "params": {}, "bypasses": [],
          "hla_alleles": ["HLA-A*02:01", "HLA-A*24:02", "HLA-B*07:02", "HLA-B*44:02", "HLA-C*05:01", "HLA-C*07:02"],
          "hla_class_ii_alleles": ["HLA-DRB1*15:01", "HLA-DQB1*06:02"]}
@@ -64,10 +64,10 @@ def test_inputs_fill_the_template():
     assert inp["immuno.reference"] == f"gs://{REFS}/immunonx/human_GRCh38_ens105/aligner_indices/all_sequences.fa"
     assert inp["immuno.per_target_intervals"][0]["file"] == f"gs://{REFS}/immunonx/human_GRCh38_ens105/x.interval_list"
     t = inp["immuno.tumor_sequence"][0]
-    assert t["sequence"] == {"fastq1": f"gs://{DATA}/deliveries/d-0001/tumor_wes_R1.fastq.gz",
-                             "fastq2": f"gs://{DATA}/deliveries/d-0001/tumor_wes_R2.fastq.gz"}
-    assert t["readgroup"] == "@RG\tID:P105-tumor-dna-L1\tPU:SQ00001\tSM:P105-tumor-dna\tLB:P105-tumor-dna-L1\tPL:Illumina\tCN:IGI"
-    assert inp["immuno.rna_sequence"][0]["readgroup"].startswith("ID:P105-tumor-rna-L9\t")    # the template's form
+    assert t["sequence"] == {"fastq1": f"gs://{DATA}/deliveries/dlv-000001/tumor_wes_R1.fastq.gz",
+                             "fastq2": f"gs://{DATA}/deliveries/dlv-000001/tumor_wes_R2.fastq.gz"}
+    assert t["readgroup"] == "@RG\tID:P105-tumor-dna-SQ00001\tPU:SQ00001\tSM:P105-tumor-dna\tLB:lib-000001\tPL:Illumina\tCN:IGI"
+    assert inp["immuno.rna_sequence"][0]["readgroup"].startswith("ID:P105-tumor-rna-SQ00009\t")    # the template's form
     assert (inp["immuno.tumor_sample_name"], inp["immuno.normal_sample_name"], inp["immuno.sample_name"]) == (
         "P105-tumor-dna", "P105-normal-dna", "P105-tumor-rna")
     assert inp["immuno.clinical_mhc_classI_alleles"][0] == "HLA-A*02:01"
@@ -95,7 +95,7 @@ def test_inputs_need_one_library_of_each_role():
 def test_cromwell_settings(tmp_path):
     conf = C.cromwell_conf(spec(), ENV, tmp_path / "db")
     assert 'actor-factory = "cromwell.backend.google.batch.GcpBatchBackendLifecycleActorFactory"' in conf
-    assert f'root = "gs://{WF}/projects/r-000020/cromwell-executions"' in conf
+    assert f'root = "gs://{WF}/projects/wrk-000020/cromwell-executions"' in conf
     assert 'location = "us-east1"' in conf and 'compute-service-account' not in conf
     assert 'network-name = "projects/example-project/global/networks/lab"' in conf
     assert 'subnetwork-name = "projects/example-project/regions/us-east1/subnetworks/lab"' in conf
@@ -111,7 +111,7 @@ def test_cromwell_settings(tmp_path):
         C.workflow_options(spec(), {k: v for k, v in ENV.items() if k != "IGI_BATCH_ZONES"})
     with pytest.raises(ValueError, match="outside us-east1"):
         C.workflow_options(spec(), dict(ENV, IGI_BATCH_ZONES="us-east1-b us-central1-b"))
-    assert opts["google_labels"]["igi-run"] == "r-000020"
+    assert opts["google_labels"]["igi-run"] == "wrk-000020"
     assert C.workflow_options(spec(), dict(ENV, IGI_BATCH_SPOT="0"))["default_runtime_attributes"]["preemptible"] == 0
 
 
@@ -181,7 +181,7 @@ def world(tmp_path, monkeypatch, meta, code=0):
 
 
 def test_a_run_publishes_outputs_and_keeps_its_database(tmp_path, monkeypatch):
-    out = f"gs://{WF}/projects/r-000020/cromwell-executions/immuno/abc/call-pvacseq/"
+    out = f"gs://{WF}/projects/wrk-000020/cromwell-executions/immuno/abc/call-pvacseq/"
     meta = {"status": "Succeeded", "outputs": {
         "immuno.pvacseq_mhc_i": [out + "P105-tumor-dna.all_epitopes.tsv"], "immuno.final_tsv": out + "variants.final.tsv"}}
     gcs, s, spec_uri, popen, work, calls = world(tmp_path, monkeypatch, meta)
@@ -243,9 +243,9 @@ def test_the_worker_starts_a_cromwell_head_job():
            "batch": {"subnetwork": "projects/example-project/regions/us-east1/subnetworks/igi",
                      "zones": ["us-east1-b", "us-east1-c", "us-east1-d"]}}
     runs = Runs(Settings.build(env), None, FakeGcs(), B.FakeBatch())
-    job = runs.head_job({"run_id": "r-000020", "attempt": 1, "workflow": "immunonx", "runner": "cromwell"},
-                        f"gs://{RES}/P105/immunonx/r-000020/_run/run_spec.json")
-    assert job.image == image and job.args == ["--spec", f"gs://{RES}/P105/immunonx/r-000020/_run/run_spec.json"]
+    job = runs.head_job({"run_id": "wrk-000020", "attempt": 1, "workflow": "immunonx", "runner": "cromwell"},
+                        f"gs://{RES}/P105/immunonx/wrk-000020/_run/run_spec.json")
+    assert job.image == image and job.args == ["--spec", f"gs://{RES}/P105/immunonx/wrk-000020/_run/run_spec.json"]
     assert job.env["IGI_REFS_URI"] == f"gs://{REFS}/immunonx" and job.env["IGI_RUN_HOURS"] == "120"
     assert job.machine_type == "e2-standard-4" and job.max_run_hours == 122
     assert (job.cpu_milli, job.memory_mib, job.env["IGI_CROMWELL_HEAP_GB"]) == (3500, 14336, "12")

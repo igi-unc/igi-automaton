@@ -81,12 +81,12 @@ def test_dna_sex_is_compared_with_the_recorded_sex():
 # ---------------------------------------------------------------- the runner
 
 def spec(**over):
-    s = {"schema_version": 1, "run_id": "r-000001", "attempt": 1, "workflow": "qc", "version": "1.0.0-dev",
+    s = {"schema_version": 1, "run_id": "wrk-000001", "attempt": 1, "workflow": "qc", "version": "1.0.0-dev",
          "runner": "raft", "participant": "P105", "idempotency_key": "b" * 64,
          "libraries": [{"library_id": 9, "lims_number": "000087", "library_type": "ar-rna-tumor", "output_id": "SQ00009",
-                        "files": [{"uri": f"gs://{DATA}/deliveries/d-0001/SQ00009_S1_L001_R{i}_001.fastq.gz", "md5": MD5}
+                        "files": [{"uri": f"gs://{DATA}/deliveries/dlv-000001/SQ00009_S1_L001_R{i}_001.fastq.gz", "md5": MD5}
                                   for i in (1, 2)]}],
-         "workflows_uri": f"gs://{WF}/projects/r-000001/", "results_uri": f"gs://{RES}/P105/qc/r-000001/",
+         "workflows_uri": f"gs://{WF}/projects/wrk-000001/", "results_uri": f"gs://{RES}/P105/qc/wrk-000001/",
          "params": {}, "bypasses": []}
     s.update(over)
     return s
@@ -141,9 +141,9 @@ def runner_world(tmp_path, lines, code=0, publish=True, trace=("COMPLETED",) * 2
     def popen(cmd, **kw):
         calls.append((cmd, kw.get("env")))
         if "--setup-only" in cmd:                                   # step 1 makes the local project
-            (tmp_path / "projects" / "r-000001" / "workflow").mkdir(parents=True, exist_ok=True)
+            (tmp_path / "projects" / "wrk-000001" / "workflow").mkdir(parents=True, exist_ok=True)
             return FakeProc(["Module setup complete. Configured modules and dependencies are ready."])
-        logs = tmp_path / "projects" / "r-000001" / "logs"       # the trace RAFT's -with-trace leaves
+        logs = tmp_path / "projects" / "wrk-000001" / "logs"       # the trace RAFT's -with-trace leaves
         logs.mkdir(parents=True, exist_ok=True)
         rows = ["task_id\thash\tnative_id\tname\tstatus\texit"] + \
                [f"{i}\tab/12345{i}\tj{i}\tt{i}\t{st}\t0" for i, st in enumerate(trace)]
@@ -173,14 +173,14 @@ def test_runner_publishes_outputs_and_status(tmp_path, monkeypatch):
     cmd, penv = calls[0]
     assert penv["NXF_ANSI_LOG"] == "false" and cmd[-1] == "--setup-only"
     run_cmd = calls[1][0]
-    assert run_cmd[:4] == ["raft", "run", "-p", "r-000001"] and "-w" not in run_cmd and "-i" not in run_cmd
+    assert run_cmd[:4] == ["raft", "run", "-p", "wrk-000001"] and "-w" not in run_cmd and "-i" not in run_cmd
     assert run_cmd[run_cmd.index("--project-bucket") + 1] == f"gs://{WF}" and "--setup-only" not in run_cmd
-    assert cmd[:5] == ["raft", "run", "-p", "r-000001", "-w"] and "-i" in cmd
+    assert cmd[:5] == ["raft", "run", "-p", "wrk-000001", "-w"] and "-i" in cmd
     # the reads are read where they are: RAFT gets their folder, in place, and nothing is copied
-    assert cmd[cmd.index("--fastqs-bucket") + 1] == f"gs://{DATA}/deliveries/d-0001" and "--fastqs-in-place" in cmd
+    assert cmd[cmd.index("--fastqs-bucket") + 1] == f"gs://{DATA}/deliveries/dlv-000001" and "--fastqs-in-place" in cmd
     assert "--bams-bucket" not in cmd
     assert not [u for u in gcs.objects if u.startswith(f"gs://{WF}/") and u.endswith(".fastq.gz")]
-    assert "igi-run=r-000001" in cmd and "igi-participant=p105" in cmd
+    assert "igi-run=wrk-000001" in cmd and "igi-participant=p105" in cmd
     manifest = (tmp_path / "igi.manifest").read_text()
     assert "P105\tIGI\tar-rna-tumor\tSQ00009_S1_L001\tRNA-Seq\tFALSE" in manifest
     profile = (tmp_path / ".nextflow" / "config").read_text()
@@ -250,8 +250,8 @@ def test_runner_resumes_the_last_session_and_fixes_batch_python(tmp_path, monkey
     assert runner_raft.run(spec_uri, gcs=gcs, env=env, popen=popen, home=tmp_path) == 0
     assert len(calls) == 2
     cmd, penv = calls[-1]
-    assert cmd[-2] == "--no-resume" and re.fullmatch(rf"--nf-params=-resume {old} -name igi-r-000001-\d+", cmd[-1]) and penv["NXF_IGNORE_RESUME_HISTORY"] == "true"
-    assert not (tmp_path / "projects" / "r-000001" / "logs" / ".nextflow" / "history").read_text().count(old)
+    assert cmd[-2] == "--no-resume" and re.fullmatch(rf"--nf-params=-resume {old} -name igi-wrk-000001-\d+", cmd[-1]) and penv["NXF_IGNORE_RESUME_HISTORY"] == "true"
+    assert not (tmp_path / "projects" / "wrk-000001" / "logs" / ".nextflow" / "history").read_text().count(old)
     assert penv["CLOUDSDK_PYTHON"] != "/nonexistent/python3"
     assert gcs.read_text(sess).strip() == "9f8e7d6c-aaaa-bbbb-cccc-ddddeeeeffff"     # this run's session, for the next
 
@@ -294,21 +294,21 @@ def test_runner_refuses_a_prefix_that_would_pick_up_another_file(tmp_path):
     """RAFT finds reads by name prefix under the folder: an index read, an ignored file or a later delivery that
     starts with a library's prefix would silently become its input."""
     gcs, s, spec_uri, popen, env, calls = runner_world(tmp_path, OK_LINES)
-    gcs.objects[f"gs://{DATA}/deliveries/d-0001/SQ00009_S1_L001_I1_001.fastq.gz"] = b""
+    gcs.objects[f"gs://{DATA}/deliveries/dlv-000001/SQ00009_S1_L001_I1_001.fastq.gz"] = b""
     assert runner_raft.run(spec_uri, gcs=gcs, env=env, popen=popen, home=tmp_path) == 1
     st = gcs.read_json(s["results_uri"] + "_run/status.json")["detail"]
-    assert st["code"] == "inputs_ambiguous" and "L9: 1 other file(s)" in st["message"] and not calls
+    assert st["code"] == "inputs_ambiguous" and "SQ00009: 1 other file(s)" in st["message"] and not calls
 
 
 def test_run_command_passes_prior_identity_with_the_resume_flags():
     wf = {"prior_identity_param": "quick_qc$manifest_to_qc$prior_identity"}
-    s = spec(prior_identity=f"gs://{RES}/P105/qc/r-000001/_run/prior/")
+    s = spec(prior_identity=f"gs://{RES}/P105/qc/wrk-000001/_run/prior/")
     env = {"IGI_REFS_URI": f"gs://{REFS}/raft"}
-    cmd = runner_raft.run_command(s, env, {}, ["--no-resume", "--nf-params=-resume abc -name igi-r-000001-1"], wf)
-    assert cmd[-2:] == ["--no-resume", "--nf-params=-resume abc -name igi-r-000001-1 "
-                        f"--quick_qc$manifest_to_qc$prior_identity gs://{RES}/P105/qc/r-000001/_run/prior/"]
+    cmd = runner_raft.run_command(s, env, {}, ["--no-resume", "--nf-params=-resume abc -name igi-wrk-000001-1"], wf)
+    assert cmd[-2:] == ["--no-resume", "--nf-params=-resume abc -name igi-wrk-000001-1 "
+                        f"--quick_qc$manifest_to_qc$prior_identity gs://{RES}/P105/qc/wrk-000001/_run/prior/"]
     cmd = runner_raft.run_command(s, env, {}, [], wf)
-    assert cmd[-1] == f"--nf-params=--quick_qc$manifest_to_qc$prior_identity gs://{RES}/P105/qc/r-000001/_run/prior/"
+    assert cmd[-1] == f"--nf-params=--quick_qc$manifest_to_qc$prior_identity gs://{RES}/P105/qc/wrk-000001/_run/prior/"
     assert not any(a.startswith("--nf-params") for a in runner_raft.run_command(spec(), env, {}, [], wf))
     assert not any(a.startswith("--nf-params") for a in runner_raft.run_command(s, env, {}, [], {}))
 
@@ -329,16 +329,16 @@ def test_a_qc_run_compares_with_the_earlier_libraries_that_passed():
     env = {"gcp": {"project_id": "example-project", "region": "us-east1"},
            "buckets": {"incoming": "example-incoming", "data": DATA, "workflows": WF, "results": RES, "refs": REFS},
            "images": {"runner_raft": IMAGE}}
-    ok = {"status": "pass", "run_id": "r-000006"}
+    ok = {"status": "pass", "run_id": "wrk-000006"}
     libs = [{"library_id": 1, "library_type": "nd-wes-normal", "state": "eligible", "qc": ok, "identity": {"status": "PASS"}},
             {"library_id": 2, "library_type": "ad-wes-tumor", "state": "eligible", "qc": ok, "identity": {"status": "PASS"}},
             {"library_id": 3, "library_type": "ar-tcr-tumor", "state": "eligible", "qc": ok, "identity": {"status": "NA"}},
-            {"library_id": 4, "library_type": "ar-rna-tumor", "state": "blocked", "qc": {"status": "warn", "run_id": "r-000006"},
+            {"library_id": 4, "library_type": "ar-rna-tumor", "state": "blocked", "qc": {"status": "warn", "run_id": "wrk-000006"},
              "identity": {"status": "PASS"}},
-            {"library_id": 5, "library_type": "ad-wgs-tumor", "state": "eligible", "qc": {"status": "warn", "run_id": "r-000006"},
+            {"library_id": 5, "library_type": "ad-wgs-tumor", "state": "eligible", "qc": {"status": "warn", "run_id": "wrk-000006"},
              "identity": {"status": "PASS"}},                                      # admitted by a QC bypass
             {"library_id": 6, "library_type": "ar-ont-tumor", "state": "eligible", "qc": ok, "identity": {"status": "PASS"}}]
-    old = f"gs://{RES}/P105/qc/r-000006/"
+    old = f"gs://{RES}/P105/qc/wrk-000006/"
     gcs = FakeGcs()
     qc = old + "IGI/P105/{0}/qc/IGI__P105__{0}"
     gcs.write_json(old + "_run/outputs.json", {"files": [
@@ -346,36 +346,36 @@ def test_a_qc_run_compares_with_the_earlier_libraries_that_passed():
         {"uri": qc.format("nd-wes-normal") + ".identity.pileup", "library_id": 1},
         {"uri": qc.format("ad-wes-tumor") + ".somalier_extract.gz", "library_id": 2},
         {"uri": qc.format("ad-wes-tumor") + ".metrics.json", "library_id": 2}]})   # L6: no profile published
-    runs_ = [{"run_id": "r-000006", "state": "succeeded", "results_uri": old}]
+    runs_ = [{"run_id": "wrk-000006", "state": "succeeded", "results_uri": old}]
     r = Runs(Settings.build(env), PriorLims(libs, runs_), gcs, B.FakeBatch())
-    run = {"run_id": "r-000009", "workflow": "qc", "participant": "P105", "input_library_ids": [4]}
-    folder = r.write_prior_identity(run, f"gs://{RES}/P105/qc/r-000009/")
-    assert folder == f"gs://{RES}/P105/qc/r-000009/_run/prior/"
+    run = {"run_id": "wrk-000009", "workflow": "qc", "participant": "P105", "input_library_ids": [4]}
+    folder = r.write_prior_identity(run, f"gs://{RES}/P105/qc/wrk-000009/")
+    assert folder == f"gs://{RES}/P105/qc/wrk-000009/_run/prior/"
     rows = [l.split("\t") for l in gcs.read_text(folder + "prior_samples.tsv").splitlines()]
     head = rows[0]
     got = [dict(zip(head, x)) for x in rows[1:]]
     assert [(g["Run_Name"], g["Normal"], g["Sequencing_Method"], g["Label"]) for g in got] == [
-        ("nd-wes-normal", "TRUE", "WES", "L1, QC r-000006"), ("ad-wes-tumor", "FALSE", "WES", "L2, QC r-000006")]
+        ("nd-wes-normal", "TRUE", "WES", "lib-000001, QC wrk-000006"), ("ad-wes-tumor", "FALSE", "WES", "lib-000002, QC wrk-000006")]
     assert got[0]["somalier_extract"].endswith("IGI__P105__nd-wes-normal.somalier_extract.gz")
     assert got[0]["pileup"].endswith(".identity.pileup") and got[1]["pileup"] == ""
     assert {"Dataset", "Patient_Name", "Run_Name", "Sequencing_Method", "somalier_extract"} <= set(head)
     # the input itself is never an earlier library; a run with no earlier libraries gets no folder
-    assert r.write_prior_identity(dict(run, input_library_ids=[1, 2]), f"gs://{RES}/P105/qc/r-000010/") is None
-    assert r.write_prior_identity(dict(run, workflow="rna_quant"), f"gs://{RES}/P105/qc/r-000011/") is None
+    assert r.write_prior_identity(dict(run, input_library_ids=[1, 2]), f"gs://{RES}/P105/qc/wrk-000010/") is None
+    assert r.write_prior_identity(dict(run, workflow="rna_quant"), f"gs://{RES}/P105/qc/wrk-000011/") is None
 
 
 def test_input_roots_and_projects():
     s = spec(libraries=[
         {"library_id": 5, "lims_number": "000066", "library_type": "ad-ont-wgs-tumor",
-         "files": [{"uri": f"gs://{DATA}/deliveries/d-0002/000066/x_tumor_ont_wgs.fastq.gz", "md5": MD5}]},
+         "files": [{"uri": f"gs://{DATA}/deliveries/dlv-000002/000066/x_tumor_ont_wgs.fastq.gz", "md5": MD5}]},
         {"library_id": 6, "lims_number": "000066", "library_type": "ad-hifi-wgs-tumor",
-         "files": [{"uri": f"gs://{DATA}/deliveries/d-0002/000066/x_tumor_hifi.bam", "md5": MD5}]},
+         "files": [{"uri": f"gs://{DATA}/deliveries/dlv-000002/000066/x_tumor_hifi.bam", "md5": MD5}]},
         {"library_id": 8, "lims_number": "000070", "library_type": "nd-hifi-wgs-normal",
-         "files": [{"uri": f"gs://{DATA}/deliveries/d-0002/000070/x_normal_hifi.bam", "md5": MD5}]},
+         "files": [{"uri": f"gs://{DATA}/deliveries/dlv-000002/000070/x_normal_hifi.bam", "md5": MD5}]},
         {"library_id": 1, "lims_number": "000065", "library_type": "ad-wes-tumor",
-         "files": [{"uri": f"gs://{DATA}/deliveries/d-0003/000065/x_R{i}.fastq.gz", "md5": MD5} for i in (1, 2)]}])
-    assert runner_raft.input_roots(s) == {"fastqs": f"gs://{DATA}/deliveries", "bams": f"gs://{DATA}/deliveries/d-0002"}
-    assert runner_raft.project_id(s) == "r-000001" and runner_raft.raft_root(s) == f"gs://{WF}"
+         "files": [{"uri": f"gs://{DATA}/deliveries/dlv-000003/000065/x_R{i}.fastq.gz", "md5": MD5} for i in (1, 2)]}])
+    assert runner_raft.input_roots(s) == {"fastqs": f"gs://{DATA}/deliveries", "bams": f"gs://{DATA}/deliveries/dlv-000002"}
+    assert runner_raft.project_id(s) == "wrk-000001" and runner_raft.raft_root(s) == f"gs://{WF}"
     with pytest.raises(ValueError):
         runner_raft.project_id(spec(workflows_uri=f"gs://{WF}/raft/qc/P105/"))
 
@@ -394,7 +394,7 @@ def test_watch_gives_up_on_a_silent_setup():
     def clock():
         t[0] += 30.0
         return t[0]
-    st = runner_raft.Status(FakeGcs(), "gs://b/_run/status.json", "r-000001")
+    st = runner_raft.Status(FakeGcs(), "gs://b/_run/status.json", "wrk-000001")
     p = Silent([], 0)
     out = runner_raft.watch(p, st, deadline=1e12, silence_minutes=20, clock=clock)
     assert out["result"] == "silent" and p.killed
@@ -433,14 +433,14 @@ def confirmed_library(lims, reads=("SQ00001_S1_L001_R1_001.fastq.gz", "SQ00001_S
     assert w("POST", "/deliveries", {"vendor": "VND-A", "folder": "batch-1"})[0] == 201
     files = [{"incoming_path": f"batch-1/{n}", "generation": "1", "size": 100, "state": "promoted", "is_reads": True,
               "computed_md5": MD5, "vendor_md5": MD5, "manifest_path": "batch-1/md5sums.txt",
-              "data_uri": f"gs://{DATA}/deliveries/d-0001/{n}"} for n in reads]
-    assert w("PUT", "/deliveries/d-0001/files", {"files": files})[0] == 200
-    assert w("PATCH", "/deliveries/d-0001", {"state": "awaiting_association"})[0] == 200
-    st, body = w("PUT", "/deliveries/d-0001/proposals", {"proposals": [
+              "data_uri": f"gs://{DATA}/deliveries/dlv-000001/{n}"} for n in reads]
+    assert w("PUT", "/deliveries/dlv-000001/files", {"files": files})[0] == 200
+    assert w("PATCH", "/deliveries/dlv-000001", {"state": "awaiting_association"})[0] == 200
+    st, body = w("PUT", "/deliveries/dlv-000001/proposals", {"proposals": [
         {"files": [f["incoming_path"] for f in files], "library_id": lid, "lims_number": tube,
          "library_type": "ar-gex-tumor", "evidence": "output_id"}]})
     assert st == 200, body
-    r = lims.person.post("/deliveries/d-0001/confirm",
+    r = lims.person.post("/deliveries/dlv-000001/confirm",
                          json={"libraries": [{"library_id": lid, "files": [f["incoming_path"] for f in files]}]})
     assert r.status_code == 200, r.get_json()
     return lid
@@ -479,10 +479,10 @@ def test_qc_is_queued_launched_followed_and_judged(loop):
     out = runs.tick()
     assert (out.queued, out.launched) == (1, 1), out.problems
     [run] = get(lims, "/runs?state=running")["runs"]
-    assert run["workflow"] == "qc" and run["input_library_ids"] == [lid] and run["batch_job_id"] == "igi-r-000001-1"
-    assert run["results_uri"] == f"gs://{RES}/P101/qc/r-000001/" and run["workflows_uri"] == f"gs://{WF}/projects/r-000001/"
+    assert run["workflow"] == "qc" and run["input_library_ids"] == [lid] and run["batch_job_id"] == "igi-wrk-000001-1"
+    assert run["results_uri"] == f"gs://{RES}/P101/qc/wrk-000001/" and run["workflows_uri"] == f"gs://{WF}/projects/wrk-000001/"
     assert get(lims, f"/participants/P101/libraries")["libraries"][0]["state"] == "qc_running"
-    job = batch.jobs["igi-r-000001-1"]
+    job = batch.jobs["igi-wrk-000001-1"]
     assert job.image == IMAGE and job.args == ["--spec", run["results_uri"] + "_run/run_spec.json"]
     assert job.env["IGI_REFS_URI"] == f"gs://{REFS}/raft" and job.env["IGI_BATCH_SUBNETWORK"].endswith("/igi")
     spec = gcs.read_json(run["results_uri"] + "_run/run_spec.json")
@@ -501,7 +501,7 @@ def test_qc_is_queued_launched_followed_and_judged(loop):
 
     # the runner finishes: verdicts posted, the library judged (coverage FAIL -> blocked), run succeeded
     finish_runner(gcs, run, as_gex((FX / "qc_samples.tsv").read_text()), as_gex((FX / "qc_checks.tsv").read_text()))
-    batch.states["igi-r-000001-1"] = B.SUCCEEDED
+    batch.states["igi-wrk-000001-1"] = B.SUCCEEDED
     out = runs.tick()
     assert out.succeeded == 1, out.problems
     r = get(lims, f"/runs/{run['run_id']}")
@@ -560,30 +560,30 @@ def test_a_person_launches_a_workflow_and_pause_holds_automatic_runs(loop):
 @needs_lims
 def test_a_retry_resumes_in_the_project_of_the_run_it_supersedes(loop, monkeypatch):
     lims, runs, gcs, batch = loop
-    first = {"run_id": "r-000003", "workflows_uri": f"gs://{WF}/projects/r-000003/"}
-    monkeypatch.setattr(runs.lims, "runs", lambda **kw: [first, {"run_id": "r-000002", "workflows_uri": None}])
-    retry = {"run_id": "r-000007", "workflow": "qc", "participant": "P101", "supersedes": "r-000003"}
-    assert runs.uris(retry) == (f"gs://{WF}/projects/r-000003/", f"gs://{RES}/P101/qc/r-000007/")
+    first = {"run_id": "wrk-000003", "workflows_uri": f"gs://{WF}/projects/wrk-000003/"}
+    monkeypatch.setattr(runs.lims, "runs", lambda **kw: [first, {"run_id": "wrk-000002", "workflows_uri": None}])
+    retry = {"run_id": "wrk-000007", "workflow": "qc", "participant": "P101", "supersedes": "wrk-000003"}
+    assert runs.uris(retry) == (f"gs://{WF}/projects/wrk-000003/", f"gs://{RES}/P101/qc/wrk-000007/")
     # a superseded run from before projects were named by run (or unknown) gets the retry's own project
     first["workflows_uri"] = f"gs://{WF}/raft/qc/P101/"
-    assert runs.uris(retry)[0] == f"gs://{WF}/projects/r-000007/"
-    assert runs.uris({**retry, "supersedes": None})[0] == f"gs://{WF}/projects/r-000007/"
+    assert runs.uris(retry)[0] == f"gs://{WF}/projects/wrk-000007/"
+    assert runs.uris({**retry, "supersedes": None})[0] == f"gs://{WF}/projects/wrk-000007/"
 
 
 @needs_lims
 def test_a_retry_resumes_in_the_project_of_the_attempt_before_unless_fresh(loop, monkeypatch):
     # the LIMS's retry keeps the first attempt's supersedes (often none): the attempt chain is the idempotency key
     lims, runs, gcs, batch = loop
-    earlier = [{"run_id": "r-000007", "idempotency_key": "k1", "attempt": 1, "workflows_uri": f"gs://{WF}/projects/r-000007/"},
-               {"run_id": "r-000005", "idempotency_key": "k0", "attempt": 1, "workflows_uri": f"gs://{WF}/projects/r-000005/"}]
+    earlier = [{"run_id": "wrk-000007", "idempotency_key": "k1", "attempt": 1, "workflows_uri": f"gs://{WF}/projects/wrk-000007/"},
+               {"run_id": "wrk-000005", "idempotency_key": "k0", "attempt": 1, "workflows_uri": f"gs://{WF}/projects/wrk-000005/"}]
     monkeypatch.setattr(runs.lims, "runs", lambda **kw: earlier)
-    retry = {"run_id": "r-000008", "workflow": "qc", "participant": "P101", "idempotency_key": "k1", "attempt": 2,
+    retry = {"run_id": "wrk-000008", "workflow": "qc", "participant": "P101", "idempotency_key": "k1", "attempt": 2,
              "supersedes": None}
-    assert runs.uris(retry)[0] == f"gs://{WF}/projects/r-000007/"
+    assert runs.uris(retry)[0] == f"gs://{WF}/projects/wrk-000007/"
     # from scratch: its own project
-    assert runs.uris({**retry, "fresh": True})[0] == f"gs://{WF}/projects/r-000008/"
+    assert runs.uris({**retry, "fresh": True})[0] == f"gs://{WF}/projects/wrk-000008/"
     # attempt 3 resumes attempt 2, wherever that ran (here: from scratch, in its own project)
-    earlier.append({"run_id": "r-000008", "idempotency_key": "k1", "attempt": 2, "workflows_uri": f"gs://{WF}/projects/r-000008/"})
-    assert runs.uris({**retry, "run_id": "r-000009", "attempt": 3})[0] == f"gs://{WF}/projects/r-000008/"
+    earlier.append({"run_id": "wrk-000008", "idempotency_key": "k1", "attempt": 2, "workflows_uri": f"gs://{WF}/projects/wrk-000008/"})
+    assert runs.uris({**retry, "run_id": "wrk-000009", "attempt": 3})[0] == f"gs://{WF}/projects/wrk-000008/"
     # a first attempt with the same key (a fresh launch) gets its own project
-    assert runs.uris({**retry, "attempt": 1})[0] == f"gs://{WF}/projects/r-000008/"
+    assert runs.uris({**retry, "attempt": 1})[0] == f"gs://{WF}/projects/wrk-000008/"

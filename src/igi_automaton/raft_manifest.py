@@ -20,6 +20,11 @@ PLATFORM = {"ILM": "Illumina", "ONT": "ONT", "PCB": "PacBio"}
 _FASTQ = re.compile(r"\.(fastq|fq)\.gz$", re.I)
 
 
+def lib_name(lib: dict) -> str:
+    """What people call a library's sequencing data: its output ID (SQ00014), or lib-000014 without one."""
+    return lib.get("output_id") or f"lib-{int(lib['library_id']):06d}"
+
+
 def run_names(libraries: list[dict]) -> dict[int, str]:
     """{library_id: Run_Name}."""
     counts: dict[str, int] = {}

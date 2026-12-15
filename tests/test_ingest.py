@@ -591,3 +591,17 @@ def test_a_sample_sheet_that_contradicts_the_library_is_not_used():
     sheet, _ = ss.assign([r["incoming_path"] for r in reads], entries)
     [p] = propose(reads, libs, types, sheet)
     assert "library_id" not in p and p["evidence"] == "none"
+
+
+def test_files_of_a_library_whose_data_arrived_are_proposed_as_a_topup():
+    from igi_automaton import contracts
+    types = {t["code"]: t for t in contracts.library_types()}
+    delivered = [{"library_id": 4, "state": "eligible", "output_id": "SQ00004", "topup_of": None},
+                 {"library_id": 8, "state": "blocked", "output_id": "SQ00008", "topup_of": 4}]
+    for sq, root in (("SQ00004", 4), ("SQ00008", 4)):                   # a top-up of a top-up is the library's too
+        reads = [{"incoming_path": f"D/{sq}_S1_L002_R1_001.fastq.gz"}, {"incoming_path": f"D/{sq}_S1_L002_R2_001.fastq.gz"}]
+        [p] = propose(reads, [], types, None, delivered)
+        assert p["topup_of"] == root and "library_id" not in p and p.get("output_id") is None
+    [p] = propose([{"incoming_path": "D/SQ00005_R1.fastq.gz"}, {"incoming_path": "D/SQ00005_R2.fastq.gz"}], [], types,
+                  None, delivered)
+    assert "topup_of" not in p and p["output_id"] == "SQ00005"                # an output ID the LIMS does not know

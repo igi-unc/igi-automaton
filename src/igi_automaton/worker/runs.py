@@ -222,6 +222,8 @@ class Runs:
                      "files": sorted(files, key=lambda f: f["uri"])}
             if lib.get("output_id"):
                 entry["output_id"] = lib["output_id"]
+            if lib.get("topup_of") and self.wfs[run["workflow"]].get("trigger") != "on_confirmation":
+                entry["topup_of"] = lib["topup_of"]     # analyses pool a library's data; QC judges each on its own
             libs.append(entry)
             bypasses += lib.get("bypasses") or []
         spec = {"schema_version": 1, "run_id": run["run_id"], "attempt": run["attempt"], "workflow": run["workflow"],

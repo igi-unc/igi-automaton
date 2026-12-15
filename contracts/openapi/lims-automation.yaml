@@ -841,6 +841,13 @@ components:
         lims_number: {oneOf: [{$ref: '#/components/schemas/LimsNumber'}, {type: 'null'}]}
         library_type: {oneOf: [{$ref: '#/components/schemas/LibraryType'}, {type: 'null'}]}
         output_id: {oneOf: [{$ref: '#/components/schemas/OutputId'}, {type: 'null'}]}
+        topup_of:
+          x-addition: true
+          description: |
+            The files carry the output ID of a library whose data already arrived: the facility sequenced it
+            again. The id of that library (its first data); confirming gives the top-up a new output ID for the
+            same LIB record and type. Not with library_id.
+          $ref: '#/components/schemas/LibraryId'
         evidence:
           description: How the tube was found. output_id is exact; the others are suggestions.
           enum: [output_id, lims_number, sample_id, sample_sheet, none]
@@ -907,6 +914,40 @@ components:
         flagged_runs:
           type: array
           items: {$ref: '#/components/schemas/RunId'}
+        library:
+          x-addition: true
+          description: |
+            The library this row's sequencing data came from, lib-<id of its first data>. A top-up (the same
+            library sequenced again) has its own output ID and row but the same library; workflows take all of a
+            library's usable data together.
+          type: string
+          pattern: '^lib-[0-9]{6,}$'
+        topup_of:
+          x-addition: true
+          description: The first data of the library when this row is a top-up, else null.
+          oneOf: [{$ref: '#/components/schemas/LibraryId'}, {type: 'null'}]
+        library_qc:
+          x-addition: true
+          description: |
+            The QC status the gate uses: qc.status, with reads.depth and reads.coverage judged on all of the
+            library's data (top-ups) together; note says when that total decided it.
+          type: object
+          properties:
+            status: {type: [string, 'null']}
+            note: {type: [string, 'null']}
+        cumulative_checks:
+          x-addition: true
+          description: |
+            The newest QC result's checks whose numbers add up across a library's data (reads.depth,
+            reads.coverage): {check: {status, observed, expected}}. The QC gate judges them on the library's
+            data together.
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              status: {type: string}
+              observed: {type: [string, 'null']}
+              expected: {type: [string, 'null']}
 
     ParticipantLibraries:
       type: object

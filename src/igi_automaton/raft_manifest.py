@@ -1,7 +1,8 @@
 """RAFT manifests from run specs (WP6), shared by the runner and the worker.
 
-One manifest row per library. Run_Name is the library type, whose prefix (ad, nd, ar) RAFT reads
-as tumor/normal and DNA/RNA; a second library of one type in the same run gets ``-l<library id>``.
+One manifest row per sequencing data (output ID). Run_Name is the library type, whose prefix (ad, nd, ar)
+RAFT reads as tumor/normal and DNA/RNA; a second library of one type in the same run gets
+``-l<library id>``. A top-up's row shares its library's Run_Name, so RAFT merges them.
 The worker uses the same mapping to read results back per library. Dataset is fixed, so file
 staging paths never carry a sample ID.
 """
@@ -26,12 +27,14 @@ def lib_name(lib: dict) -> str:
 
 
 def run_names(libraries: list[dict]) -> dict[int, str]:
-    """{library_id: Run_Name}."""
-    counts: dict[str, int] = {}
+    """{library_id: Run_Name}. A top-up (topup_of in the spec) shares its library's Run_Name: RAFT merges rows
+    that differ only in File_Prefix, so a library's data are one sample."""
+    root = lambda lib: lib.get("topup_of") or lib["library_id"]
+    roots: dict[str, set] = {}
     for lib in libraries:
-        counts[lib["library_type"]] = counts.get(lib["library_type"], 0) + 1
-    return {lib["library_id"]: lib["library_type"] if counts[lib["library_type"]] == 1
-            else f"{lib['library_type']}-l{lib['library_id']}" for lib in libraries}
+        roots.setdefault(lib["library_type"], set()).add(root(lib))
+    return {lib["library_id"]: lib["library_type"] if len(roots[lib["library_type"]]) == 1
+            else f"{lib['library_type']}-l{root(lib)}" for lib in libraries}
 
 
 def file_prefix(basenames: list[str]) -> str:

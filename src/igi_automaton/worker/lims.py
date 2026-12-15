@@ -104,6 +104,10 @@ class Lims:
             body["reason_code"] = reason_code
         return self._call("PATCH", f"/libraries/{library_id}", body, what=f"library state {state}")
 
+    def plans(self) -> list[dict]:
+        """Per participant, analysis group and rule workflow: whether its inputs are ready (GET /api/automation/plans)."""
+        return self._call("GET", "/automation/plans")["plans"]
+
     def participant_libraries(self, participant: str) -> dict:
         return self._call("GET", f"/participants/{participant}/libraries")
 

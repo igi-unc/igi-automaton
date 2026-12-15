@@ -15,6 +15,7 @@
     "version": {"$ref": "urn:igi-automaton:contracts:common#/$defs/workflow_version"},
     "runner": {"$ref": "urn:igi-automaton:contracts:common#/$defs/runner_name"},
     "participant": {"$ref": "urn:igi-automaton:contracts:common#/$defs/participant_id"},
+    "group": {"description": "The participant's analysis group the run is for (the RAFT manifest's Group column): the libraries that belong together, e.g. one collection's tumor libraries with the normals. Absent: T0.", "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$"},
     "idempotency_key": {
       "description": "Hash of workflow, version, sorted input library ids and params; see contracts/README.md and igi_automaton.contracts.idempotency_key.",
       "$ref": "urn:igi-automaton:contracts:common#/$defs/sha256_hex"

@@ -4,6 +4,11 @@ from LIMS state and is safe to repeat.
 
 1. QC: a participant with confirmed libraries and no QC run queued or running gets one run over all of
    them (build spec, QC and the gate). Libraries confirmed while a QC run is active wait for the next.
+1b. Rule workflows (auto: true): the LIMS reports, per participant, analysis group and workflow, whether
+   the eligible libraries meet the requirements (GET /api/automation/plans). A ready plan with nothing in
+   flight, past its quiet period, is queued as an automatic run of that group; one that waits only for
+   HLA alleles opens a task, which a person settles by recording the alleles or, for a workflow that
+   types HLA itself, by bypassing. The idempotency key keeps a set from running twice.
 2. Launch: queued runs, oldest first, while the concurrent-run limit has room and (for automatic runs)
    launches are not paused. The run spec goes to <results_uri>_run/run_spec.json; one Batch head job
    runs the runner on it. A QC run's libraries move to qc_running; the participant's libraries that already
@@ -33,6 +38,7 @@ log = logging.getLogger("igi.worker.runs")
 ACTIVE = ["queued", "running"]
 RUN_ROLES = ["subscribers_runs", "admins"]          # a failed or silent run
 ADMINS = ["admins"]                                 # an identity FAIL (build spec, QC and the gate)
+CONFIRMERS = ["confirmers"]                         # HLA alleles a rule workflow waits for
 
 
 def now() -> str:
@@ -93,7 +99,7 @@ class Runs:
     # ---------------------------------------------------------------- the tick
     def tick(self) -> Summary:
         out = Summary()
-        for step in (self.queue_qc, self.launch_queued, self.follow_running):
+        for step in (self.queue_qc, self.queue_due, self.launch_queued, self.follow_running):
             try:
                 step(out)
             except LimsError as e:
@@ -126,6 +132,35 @@ class Runs:
                     continue          # this set was run before (failed or done): a person retries it
                 out.queued += 1
                 log.info("queued %s run %s (%d libraries)", wf, run["run_id"], len(ids))
+
+    # ---------------------------------------------------------------- 1b. rule workflows
+    def queue_due(self, out: Summary) -> None:
+        auto = {n: w for n, w in self.wfs.items() if w.get("trigger") == "rule" and w.get("auto")}
+        if not auto or self.lims.automation_state().get("paused"):
+            return
+        for p in self.lims.plans():
+            w = auto.get(p["workflow"])
+            if w is None:
+                continue
+            if not p["ready"]:
+                if p.get("waiting") == ["hla_alleles"]:
+                    self.lims.open_task("hla_alleles_needed", {"type": "participant", "id": p["participant"]},
+                                        f"hla_alleles_needed:{p['participant'].lower()}", CONFIRMERS)
+                continue
+            if _age_minutes(p.get("eligible_set_changed_at")) < (w.get("quiet_minutes") or 0):
+                continue
+            ids = sorted(p["input_library_ids"])
+            params = {**(w.get("params") or {}), **({"group": p["group"]} if p.get("group") else {})}
+            body = {"workflow": p["workflow"], "version": w["version"], "runner": w["runner"],
+                    "participant": p["participant"], "input_library_ids": ids,
+                    "idempotency_key": contracts.idempotency_key(p["workflow"], w["version"], ids, params),
+                    "supersedes": p.get("last_run"), "params": params, "bypass_ids": p.get("bypass_ids") or []}
+            try:
+                run = self.lims.create_run(body)
+            except Conflict:
+                continue          # this set ran before, or something is in flight: nothing to do
+            out.queued += 1
+            log.info("queued %s run %s for group %s (%d libraries)", p["workflow"], run["run_id"], p.get("group"), len(ids))
 
     # ---------------------------------------------------------------- 2. launch
     def launch_queued(self, out: Summary) -> None:
@@ -233,6 +268,8 @@ class Runs:
                 "bypasses": bypasses}
         if run.get("supersedes"):
             spec["supersedes"] = run["supersedes"]
+        if (run.get("params") or {}).get("group"):
+            spec["group"] = run["params"]["group"]
         if part.get("hla_alleles"):
             spec["hla_alleles"] = list(part["hla_alleles"])
         if part.get("hla_class_ii_alleles"):

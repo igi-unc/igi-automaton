@@ -587,3 +587,71 @@ def test_a_retry_resumes_in_the_project_of_the_attempt_before_unless_fresh(loop,
     assert runs.uris({**retry, "run_id": "wrk-000009", "attempt": 3})[0] == f"gs://{WF}/projects/wrk-000008/"
     # a first attempt with the same key (a fresh launch) gets its own project
     assert runs.uris({**retry, "attempt": 1})[0] == f"gs://{WF}/projects/wrk-000008/"
+
+
+# ---------------------------------------------------------------- rule workflows start by themselves
+
+class _PlansLims:
+    def __init__(self, plans, paused=False):
+        self._plans, self.paused, self.created, self.tasks = plans, paused, [], []
+
+    def automation_state(self):
+        return {"paused": self.paused}
+
+    def plans(self):
+        return self._plans
+
+    def create_run(self, body):
+        from igi_automaton.worker.lims import Conflict
+        if any(b["idempotency_key"] == body["idempotency_key"] for b in self.created):
+            raise Conflict(409, {"error": "exists"}, "create run")
+        self.created.append(body)
+        return {"run_id": f"wrk-{len(self.created):06d}"}
+
+    def open_task(self, kind, subject, key, roles):
+        self.tasks.append((kind, subject, key, roles))
+        return {"task_id": "tsk-000001"}
+
+
+def _plan(**over):
+    p = {"participant": "P105", "group": "T0", "workflow": "lens", "ready": True, "waiting": [], "why": None,
+         "input_library_ids": [9, 1, 3], "bypass_ids": [], "eligible_set_changed_at": "2000-01-01T00:00:00Z",
+         "last_run": None}
+    p.update(over)
+    return p
+
+
+def test_ready_plans_of_auto_workflows_are_queued_per_group():
+    from igi_automaton.worker.runs import Summary, now
+    s = Settings.build({"buckets": {}}, None)
+    plans = [_plan(), _plan(group="T1", input_library_ids=[4, 3, 10], last_run="wrk-000002"),
+             _plan(workflow="immunonx"),                                           # auto: false
+             _plan(group="T2", ready=False, waiting=["hla_alleles"], why="no HLA alleles recorded"),
+             _plan(group="T3", ready=False, waiting=["libraries", "hla_alleles"]),
+             _plan(group="T4", eligible_set_changed_at=now())]                    # inside the quiet period
+    lims = _PlansLims(plans)
+    out = Summary()
+    Runs(s, lims, None, None).queue_due(out)
+    assert out.queued == 2 and [b["params"]["group"] for b in lims.created] == ["T0", "T1"]
+    first, second = lims.created
+    assert first["input_library_ids"] == [1, 3, 9] and first["supersedes"] is None and second["supersedes"] == "wrk-000002"
+    assert first["idempotency_key"] != second["idempotency_key"]
+    assert lims.tasks == [("hla_alleles_needed", {"type": "participant", "id": "P105"}, "hla_alleles_needed:p105",
+                           ["confirmers"])]
+    Runs(s, lims, None, None).queue_due(out)                                     # the same sets do not run twice
+    assert len(lims.created) == 2
+    paused = _PlansLims(plans, paused=True)
+    Runs(s, paused, None, None).queue_due(Summary())
+    assert paused.created == [] and paused.tasks == []
+
+
+def test_the_group_reaches_the_manifest():
+    from igi_automaton import raft_manifest as rm
+    spec = json.loads((contracts.CONTRACTS / "examples" / "run_spec" / "lens_p105.json").read_text())
+    for lib in spec["libraries"]:
+        if len(lib["files"]) == 1:
+            lib["files"].append({"uri": lib["files"][0]["uri"].replace("_R1", "_R2"), "md5": MD5})
+    assert {ln.split("\t")[6] for ln in rm.build(spec).splitlines()[1:]} == {"T0"}
+    spec["group"] = "T1"
+    contracts.validate("run_spec", spec)
+    assert {ln.split("\t")[6] for ln in rm.build(spec).splitlines()[1:]} == {"T1"}

@@ -72,7 +72,7 @@ def build(spec: dict, types: dict[str, dict] | None = None) -> str:
                 raise ValueError("two libraries in one run have files with the same name")
             seen.add(b)
         row = {**_describe(spec["participant"], names[lib["library_id"]], t),
-               "File_Prefix": file_prefix(basenames), "Group": "T0", "Alleles": alleles}
+               "File_Prefix": file_prefix(basenames), "Group": spec.get("group") or "T0", "Alleles": alleles}
         rows.append("\t".join(row[c] for c in columns))
     return "\n".join(rows) + "\n"
 

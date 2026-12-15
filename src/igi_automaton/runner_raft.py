@@ -193,10 +193,20 @@ def setup_command(spec: dict, wf: dict, env: dict, manifest: Path, roots: dict[s
     return cmd + _bucket_flags(spec, env, roots) + ["--setup-only"]
 
 
-def run_command(spec: dict, env: dict, roots: dict[str, str], resume: list[str]) -> list[str]:
+def run_command(spec: dict, env: dict, roots: dict[str, str], resume: list[str], wf: dict | None = None) -> list[str]:
     """Step 2: run the existing project. Only here does RAFT honour --nf-params and --no-resume (a one-step
-    setup-and-run resets both), which resuming a session from another VM needs."""
-    return ["raft", "run", "-p", project_id(spec)] + _bucket_flags(spec, env, roots) + resume
+    setup-and-run resets both), which resuming a session from another VM needs. Workflow parameters from the
+    spec (prior_identity) join the resume flags in RAFT's one --nf-params, which RAFT splits on spaces."""
+    params = []
+    if spec.get("prior_identity") and (wf or {}).get("prior_identity_param"):
+        if " " in spec["prior_identity"]:
+            raise ValueError("prior_identity must not contain spaces")
+        params += [f"--{wf['prior_identity_param']}", spec["prior_identity"]]
+    flags = [a for a in resume if not a.startswith("--nf-params=")]
+    params = [a[len("--nf-params="):] for a in resume if a.startswith("--nf-params=")] + params
+    if params:
+        flags.append("--nf-params=" + " ".join(params))
+    return ["raft", "run", "-p", project_id(spec)] + _bucket_flags(spec, env, roots) + flags
 
 
 def _bucket_flags(spec: dict, env: dict, roots: dict[str, str]) -> list[str]:
@@ -585,7 +595,7 @@ def _run(spec, wf, env, gcs, status, run_dir, popen, home) -> int:
             status.set("failed", code=code, message=failure_message(seen["tail"]) if seen["tail"] else "RAFT setup failed")
             return 1
         status.set("running", phase="engine", message="starting Nextflow" + (" (resuming)" if resume else ""))
-        proc = start(run_command(spec, env, roots, resume))
+        proc = start(run_command(spec, env, roots, resume, wf))
         seen = watch(proc, status, deadline, SETUP_SILENCE_MINUTES, trace_dir=proj / "logs", console=console)
         save_session(gcs, session_uri, home)
         session = last_session_status(home)

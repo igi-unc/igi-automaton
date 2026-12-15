@@ -61,6 +61,23 @@ def test_identity_is_not_judged_for_unassessable_types():
     assert {x["status"] for x in r["checks"] if x["check"].startswith("identity.")} == {"NA"}
 
 
+def test_dna_sex_is_compared_with_the_recorded_sex():
+    from igi_automaton.worker.qc_results import inferred_sex, recorded_sex
+    base = lambda: {"library": "L7", "qc_status": "PASS", "status_reason": None,
+                    "checks": [{"check": "reads.type", "status": "PASS", "reason": None}]}
+    assert recorded_sex(base(), "male", None)["checks"][-1]["check"] == "reads.type"          # nothing recorded
+    assert recorded_sex(base(), "male", "unknown")["qc_status"] == "PASS"
+    r = recorded_sex(base(), "male", "male")
+    assert r["qc_status"] == "PASS" and r["checks"][-1] == {"check": "identity.sex_recorded", "status": "PASS",
+                                                            "observed": "male", "expected": "male", "reason": None}
+    r = recorded_sex(base(), "female", "male")
+    assert r["qc_status"] == "FAIL" and r["status_reason"] == "failed: identity.sex_recorded"
+    assert r["checks"][-1]["reason"] == "the reads look female but the participant is recorded as male"
+    r = recorded_sex(base(), "", "female")
+    assert r["qc_status"] == "PASS" and r["checks"][-1]["status"] == "NA"
+    assert inferred_sex((FX / "qc_samples.tsv").read_text(), {9: "ar-rna-tumor", 3: "nope"}) == {9: "female"}
+
+
 # ---------------------------------------------------------------- the runner
 
 def spec(**over):
@@ -281,6 +298,70 @@ def test_runner_refuses_a_prefix_that_would_pick_up_another_file(tmp_path):
     assert runner_raft.run(spec_uri, gcs=gcs, env=env, popen=popen, home=tmp_path) == 1
     st = gcs.read_json(s["results_uri"] + "_run/status.json")["detail"]
     assert st["code"] == "inputs_ambiguous" and "L9: 1 other file(s)" in st["message"] and not calls
+
+
+def test_run_command_passes_prior_identity_with_the_resume_flags():
+    wf = {"prior_identity_param": "quick_qc$manifest_to_qc$prior_identity"}
+    s = spec(prior_identity=f"gs://{RES}/P105/qc/r-000001/_run/prior/")
+    env = {"IGI_REFS_URI": f"gs://{REFS}/raft"}
+    cmd = runner_raft.run_command(s, env, {}, ["--no-resume", "--nf-params=-resume abc -name igi-r-000001-1"], wf)
+    assert cmd[-2:] == ["--no-resume", "--nf-params=-resume abc -name igi-r-000001-1 "
+                        f"--quick_qc$manifest_to_qc$prior_identity gs://{RES}/P105/qc/r-000001/_run/prior/"]
+    cmd = runner_raft.run_command(s, env, {}, [], wf)
+    assert cmd[-1] == f"--nf-params=--quick_qc$manifest_to_qc$prior_identity gs://{RES}/P105/qc/r-000001/_run/prior/"
+    assert not any(a.startswith("--nf-params") for a in runner_raft.run_command(spec(), env, {}, [], wf))
+    assert not any(a.startswith("--nf-params") for a in runner_raft.run_command(s, env, {}, [], {}))
+
+
+class PriorLims:
+    """Just what Runs.prior_libraries asks the LIMS."""
+    def __init__(self, libraries, runs):
+        self.libs, self.all_runs = libraries, runs
+
+    def participant_libraries(self, participant):
+        return {"participant": participant, "libraries": self.libs}
+
+    def runs(self, states=None, workflow=None, participant=None):
+        return self.all_runs
+
+
+def test_a_qc_run_compares_with_the_earlier_libraries_that_passed():
+    env = {"gcp": {"project_id": "example-project", "region": "us-east1"},
+           "buckets": {"incoming": "example-incoming", "data": DATA, "workflows": WF, "results": RES, "refs": REFS},
+           "images": {"runner_raft": IMAGE}}
+    ok = {"status": "pass", "run_id": "r-000006"}
+    libs = [{"library_id": 1, "library_type": "nd-wes-normal", "state": "eligible", "qc": ok, "identity": {"status": "PASS"}},
+            {"library_id": 2, "library_type": "ad-wes-tumor", "state": "eligible", "qc": ok, "identity": {"status": "PASS"}},
+            {"library_id": 3, "library_type": "ar-tcr-tumor", "state": "eligible", "qc": ok, "identity": {"status": "NA"}},
+            {"library_id": 4, "library_type": "ar-rna-tumor", "state": "blocked", "qc": {"status": "warn", "run_id": "r-000006"},
+             "identity": {"status": "PASS"}},
+            {"library_id": 5, "library_type": "ad-wgs-tumor", "state": "eligible", "qc": {"status": "warn", "run_id": "r-000006"},
+             "identity": {"status": "PASS"}},                                      # admitted by a QC bypass
+            {"library_id": 6, "library_type": "ar-ont-tumor", "state": "eligible", "qc": ok, "identity": {"status": "PASS"}}]
+    old = f"gs://{RES}/P105/qc/r-000006/"
+    gcs = FakeGcs()
+    qc = old + "IGI/P105/{0}/qc/IGI__P105__{0}"
+    gcs.write_json(old + "_run/outputs.json", {"files": [
+        {"uri": qc.format("nd-wes-normal") + ".somalier_extract.gz", "library_id": 1},
+        {"uri": qc.format("nd-wes-normal") + ".identity.pileup", "library_id": 1},
+        {"uri": qc.format("ad-wes-tumor") + ".somalier_extract.gz", "library_id": 2},
+        {"uri": qc.format("ad-wes-tumor") + ".metrics.json", "library_id": 2}]})   # L6: no profile published
+    runs_ = [{"run_id": "r-000006", "state": "succeeded", "results_uri": old}]
+    r = Runs(Settings.build(env), PriorLims(libs, runs_), gcs, B.FakeBatch())
+    run = {"run_id": "r-000009", "workflow": "qc", "participant": "P105", "input_library_ids": [4]}
+    folder = r.write_prior_identity(run, f"gs://{RES}/P105/qc/r-000009/")
+    assert folder == f"gs://{RES}/P105/qc/r-000009/_run/prior/"
+    rows = [l.split("\t") for l in gcs.read_text(folder + "prior_samples.tsv").splitlines()]
+    head = rows[0]
+    got = [dict(zip(head, x)) for x in rows[1:]]
+    assert [(g["Run_Name"], g["Normal"], g["Sequencing_Method"], g["Label"]) for g in got] == [
+        ("nd-wes-normal", "TRUE", "WES", "L1, QC r-000006"), ("ad-wes-tumor", "FALSE", "WES", "L2, QC r-000006")]
+    assert got[0]["somalier_extract"].endswith("IGI__P105__nd-wes-normal.somalier_extract.gz")
+    assert got[0]["pileup"].endswith(".identity.pileup") and got[1]["pileup"] == ""
+    assert {"Dataset", "Patient_Name", "Run_Name", "Sequencing_Method", "somalier_extract"} <= set(head)
+    # the input itself is never an earlier library; a run with no earlier libraries gets no folder
+    assert r.write_prior_identity(dict(run, input_library_ids=[1, 2]), f"gs://{RES}/P105/qc/r-000010/") is None
+    assert r.write_prior_identity(dict(run, workflow="rna_quant"), f"gs://{RES}/P105/qc/r-000011/") is None
 
 
 def test_input_roots_and_projects():

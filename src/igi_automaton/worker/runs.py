@@ -6,7 +6,8 @@ from LIMS state and is safe to repeat.
    them (build spec, QC and the gate). Libraries confirmed while a QC run is active wait for the next.
 2. Launch: queued runs, oldest first, while the concurrent-run limit has room and (for automatic runs)
    launches are not paused. The run spec goes to <results_uri>_run/run_spec.json; one Batch head job
-   runs the runner on it. A QC run's libraries move to qc_running.
+   runs the runner on it. A QC run's libraries move to qc_running; the participant's libraries that already
+   passed QC go with it as earlier identity profiles (prior_libraries).
 3. Follow: a running run's _run/status.json becomes the LIMS progress; the Batch job's state decides
    the end. After a QC run, quick-qc's verdicts are posted per library and each library moves to
    eligible or blocked. A failed run is never relaunched automatically: a person retries it.
@@ -25,7 +26,7 @@ from .. import contracts, raft_manifest
 from ..gcs import join
 from . import batch as B
 from .lims import Conflict, Lims, LimsError
-from .qc_results import find, not_assessable, results as qc_results
+from .qc_results import find, inferred_sex, not_assessable, recorded_sex, results as qc_results
 from .settings import Settings
 
 log = logging.getLogger("igi.worker.runs")
@@ -152,7 +153,53 @@ class Runs:
             running += 1
             out.launched += 1
 
-    def spec(self, run: dict, workflows_uri: str, results_uri: str) -> dict:
+    def prior_libraries(self, run: dict) -> list[dict]:
+        """A QC run's earlier libraries: the participant's other libraries whose newest QC passed and whose
+        same-person check passed (no bypass), with the identity files their QC run published. quick-qc compares the
+        run's libraries with them without reading their reads, so a re-QC of a few libraries still checks them
+        against the rest of the participant. Rows for quick-qc's prior_samples.tsv (raft_manifest.prior_samples)."""
+        if run["workflow"] not in self._qc_workflows() or not self.wfs[run["workflow"]].get("prior_identity_param"):
+            return []
+        inputs = set(run["input_library_ids"])
+        qc_runs = {r["run_id"]: r for r in self.lims.runs(workflow=run["workflow"], participant=run["participant"])}
+        outputs: dict[str, list[dict]] = {}
+        priors = []
+        for lib in self.lims.participant_libraries(run["participant"])["libraries"]:
+            qc, ident = lib.get("qc") or {}, lib.get("identity") or {}
+            if lib["library_id"] in inputs or lib.get("state") != "eligible" or ident.get("status") != "PASS" \
+                    or qc.get("status") not in self.s.workflows["gate"]["qc_pass_statuses"]:
+                continue
+            src = qc_runs.get(qc.get("run_id"))
+            if not src or src.get("state") != "succeeded" or not src.get("results_uri"):
+                continue
+            if src["run_id"] not in outputs:
+                outputs[src["run_id"]] = (self.gcs.read_json(join(src["results_uri"], "_run", "outputs.json"))
+                                          or {"files": []})["files"]
+            mine = [f["uri"] for f in outputs[src["run_id"]] if f.get("library_id") == lib["library_id"]]
+            extract = [u for u in mine if u.endswith(".somalier_extract.gz")]
+            pileup = [u for u in mine if u.endswith(".identity.pileup")]
+            if len(extract) != 1:
+                log.warning("run %s: L%s has no identity profile from %s; not compared", run["run_id"],
+                            lib["library_id"], src["run_id"])
+                continue
+            # <Dataset>__<Patient_Name>__<Run_Name>.somalier_extract.gz: the name its profile carries
+            run_name = extract[0].rsplit("/", 1)[-1][:-len(".somalier_extract.gz")].split("__")[-1]
+            priors.append({"library_id": lib["library_id"], "library_type": lib["library_type"], "run_name": run_name,
+                           "somalier_extract": extract[0], "pileup": pileup[0] if len(pileup) == 1 else None,
+                           "label": f"L{lib['library_id']}, QC {src['run_id']}"})
+        return priors
+
+    def write_prior_identity(self, run: dict, results_uri: str) -> str | None:
+        """Writes <results_uri>_run/prior/prior_samples.tsv; its folder, or None when there are no earlier libraries."""
+        priors = self.prior_libraries(run)
+        if not priors:
+            return None
+        folder = join(results_uri, "_run", "prior") + "/"
+        self.gcs.write_text(join(folder, "prior_samples.tsv"), raft_manifest.prior_samples(run["participant"], priors))
+        log.info("run %s: %d earlier libraries compared", run["run_id"], len(priors))
+        return folder
+
+    def spec(self, run: dict, workflows_uri: str, results_uri: str, prior_identity: str | None = None) -> dict:
         libs, bypasses = [], []
         wanted = set(run["input_library_ids"])
         found: dict[int, dict] = {}
@@ -186,6 +233,15 @@ class Runs:
             spec["supersedes"] = run["supersedes"]
         if part.get("hla_alleles"):
             spec["hla_alleles"] = list(part["hla_alleles"])
+        if part.get("hla_class_ii_alleles"):
+            spec["hla_class_ii_alleles"] = list(part["hla_class_ii_alleles"])
+        if part.get("sex"):
+            spec["sex"] = part["sex"]
+        if part.get("oncotree_code") or part.get("tumor_type"):
+            spec["tumor_type"] = {k: part[v] for k, v in (("oncotree_code", "oncotree_code"), ("text", "tumor_type"))
+                                  if part.get(v)}
+        if prior_identity:
+            spec["prior_identity"] = prior_identity
         contracts.validate("run_spec", spec)
         raft_manifest.build(spec)               # refuse a spec RAFT could not run (duplicate names, unknown type)
         return spec
@@ -216,7 +272,7 @@ class Runs:
         workflows_uri, results_uri = self.uris(run)
         if run.get("workflows_uri") != workflows_uri or run.get("results_uri") != results_uri:
             run = self.lims.update_run(run["run_id"], {"workflows_uri": workflows_uri, "results_uri": results_uri})
-        spec = self.spec(run, workflows_uri, results_uri)
+        spec = self.spec(run, workflows_uri, results_uri, self.write_prior_identity(run, results_uri))
         spec_uri = join(results_uri, "_run", "run_spec.json")
         self.gcs.write_json(spec_uri, spec)
         jid = self.batch.create(self.head_job(run, spec_uri))
@@ -287,15 +343,20 @@ class Runs:
         for f in files:
             if f["uri"].endswith(".metrics.json") and f.get("library_id"):
                 metrics[f["library_id"]] = self.gcs.read_json(f["uri"])
-        res = qc_results(self.gcs.read_text(find(files, "qc_samples.tsv")) if find(files, "qc_samples.tsv") else None,
+        samples = self.gcs.read_text(find(files, "qc_samples.tsv")) if find(files, "qc_samples.tsv") else None
+        res = qc_results(samples,
                          self.gcs.read_text(find(files, "qc_checks.tsv")) if find(files, "qc_checks.tsv") else None,
                          names, self.s.workflows["gate"]["identity_check"], metrics)
+        sexes = inferred_sex(samples, names)
+        recorded = self.lims.participant_libraries(run["participant"]).get("sex")
         report = find(files, "qc_report.html")
         unassessable = set(self.s.workflows["gate"].get("identity_unassessable_types") or [])
         for lib in spec["libraries"]:
             r = res.get(lib["library_id"])
             if r is not None and lib["library_type"] in unassessable:
                 not_assessable(r, lib["library_type"])
+            if r is not None and lib["library_type"].startswith(("ad-", "nd-")):     # DNA: RNA sex is expression
+                recorded_sex(r, sexes.get(lib["library_id"]), recorded)
             if r is None:                                   # not in the report: QC did not judge it
                 self.lims.set_library_state(lib["library_id"], "confirmed", run_id=run["run_id"],
                                             reason_code="qc_run_failed")

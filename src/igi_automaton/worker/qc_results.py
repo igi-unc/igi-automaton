@@ -43,11 +43,45 @@ def not_assessable(result: dict, library_type: str) -> dict:
                            + (f": {c['reason']}" if c.get("reason") else ""))[:500]
             c["status"] = "NA"
     if changed and result["qc_status"] in ("WARN", "FAIL"):
-        worst = max((c["status"] for c in result["checks"]), key=lambda s: _RANK.get(s, 0), default="NA")
-        result["qc_status"] = worst if worst in ("FAIL", "WARN") else "PASS"
-        fails = [c["check"] for c in result["checks"] if c["status"] == "FAIL"]
-        result["status_reason"] = f"failed: {','.join(fails)}"[:500] if fails else None
+        _restatus(result)
     return result
+
+
+def _restatus(result: dict) -> None:
+    """QC status from the checks, as quick-qc computes it: the worst of them; PASS when none warns or fails."""
+    worst = max((c["status"] for c in result["checks"]), key=lambda s: _RANK.get(s, 0), default="NA")
+    result["qc_status"] = worst if worst in ("FAIL", "WARN") else "PASS"
+    fails = [c["check"] for c in result["checks"] if c["status"] == "FAIL"]
+    result["status_reason"] = f"failed: {','.join(fails)}"[:500] if fails else None
+
+
+SEX_RECORDED = "identity.sex_recorded"
+
+
+def recorded_sex(result: dict, inferred: str | None, recorded: str | None) -> dict:
+    """Compares the sex quick-qc reads from a DNA library with the participant's recorded sex (female or male in the
+    LIMS): PASS when they agree, FAIL when they differ (a swapped sample, or a wrong record: a person looks), NA when
+    the reads gave no call. Adds nothing when no sex is recorded. Returns the result, changed in place."""
+    if recorded not in ("female", "male"):
+        return result
+    got = (inferred or "").strip().lower()
+    check = {"check": SEX_RECORDED, "observed": got or None, "expected": recorded}
+    if got not in ("female", "male"):
+        check.update(status="NA", reason="QC did not call sex from this library's reads")
+    elif got == recorded:
+        check.update(status="PASS", reason=None)
+    else:
+        check.update(status="FAIL", reason=f"the reads look {got} but the participant is recorded as {recorded}")
+    result["checks"] = [c for c in result["checks"] if c["check"] != SEX_RECORDED][:99] + [check]
+    _restatus(result)
+    return result
+
+
+def inferred_sex(samples_tsv: str | None, run_names: dict[int, str]) -> dict[int, str]:
+    """{library_id: quick-qc's inferred_sex} from qc_samples.tsv."""
+    by_name = {v: k for k, v in run_names.items()}
+    return {by_name[r["Run_Name"].strip()]: (r.get("inferred_sex") or "").strip()
+            for r in _rows(samples_tsv) if (r.get("Run_Name") or "").strip() in by_name}
 
 
 def find(files: list[dict], name: str) -> str | None:

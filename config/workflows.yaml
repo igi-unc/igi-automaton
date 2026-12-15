@@ -16,6 +16,7 @@ workflows:
     runner: raft
     raft_workflow: qc
     raft_input: multi
+    prior_identity_param: quick_qc$manifest_to_qc$prior_identity   # earlier libraries that passed QC
     version: 1.0.0-dev
     trigger: on_confirmation
     auto: true

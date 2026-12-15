@@ -923,6 +923,26 @@ components:
         eligible_set_changed_at:
           description: When the set of eligible libraries last changed (launch condition 3).
           oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]
+        hla_alleles:
+          x-addition: true
+          description: Recorded class I HLA alleles (six, HLA-A*02:01 form), or null.
+          oneOf: [{type: array, items: {type: string}}, {type: 'null'}]
+        hla_class_ii_alleles:
+          x-addition: true
+          description: Recorded class II HLA alleles (HLA-DRB1*15:01 form), or null.
+          oneOf: [{type: array, items: {type: string}}, {type: 'null'}]
+        sex:
+          x-addition: true
+          description: Recorded sex. QC compares it with the sex each DNA library's reads show (identity.sex_recorded).
+          enum: [female, male, unknown, null]
+        tumor_type:
+          x-addition: true
+          description: Recorded tumor type, free text, or null.
+          type: [string, 'null']
+        oncotree_code:
+          x-addition: true
+          description: Recorded OncoTree code, or null.
+          type: [string, 'null']
 
     LibraryPatch:
       type: object

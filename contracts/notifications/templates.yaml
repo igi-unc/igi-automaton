@@ -108,6 +108,7 @@ templates:
           missing_slack_id: "a user has no Slack ID"
           checksum_failed: "a file could not be checksummed"
           hla_alleles_needed: "a workflow waits for HLA alleles"
+          files_not_kept: "files were left out of a delivery"
     text: "Task {task_id} needs a person: {kind}."
     mention: [task_assignees]
     thread: "task:{task_id}"

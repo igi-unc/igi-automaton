@@ -116,7 +116,7 @@ class Runs:
             busy = {r["participant"] for r in self.lims.runs(ACTIVE, workflow=wf)}
             by_part: dict[str, list[int]] = {}
             for lib in confirmed:
-                if lib.get("participant"):
+                if lib.get("participant") and lib.get("data_ready", True):    # copied into the data bucket
                     by_part.setdefault(lib["participant"], []).append(lib["library_id"])
             for part, ids in sorted(by_part.items()):
                 if part in busy:

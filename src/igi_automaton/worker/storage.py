@@ -29,6 +29,7 @@ class ObjectInfo:
     size: int
     crc32c: str | None
     md5: str | None = None                   # hex, as Cloud Storage stores it; None for composite objects
+    held: bool = False                       # a temporary hold: no one can delete or replace it until released
 
 
 class Storage(Protocol):
@@ -38,6 +39,7 @@ class Storage(Protocol):
     def read_text(self, bucket: str, name: str, generation: str, limit: int) -> str: ...
     def copy_if_live(self, bucket: str, name: str, generation: str, dst_bucket: str, dst_name: str) -> ObjectInfo: ...
     def delete_generation(self, bucket: str, name: str, generation: str) -> bool: ...
+    def set_hold(self, bucket: str, name: str, generation: str, held: bool) -> bool: ...
 
 
 class GcsStorage:
@@ -48,7 +50,7 @@ class GcsStorage:
     @staticmethod
     def _info(b) -> ObjectInfo:
         md5 = base64.b64decode(b.md5_hash).hex() if b.md5_hash else None
-        return ObjectInfo(b.name, str(b.generation), int(b.size or 0), b.crc32c, md5)
+        return ObjectInfo(b.name, str(b.generation), int(b.size or 0), b.crc32c, md5, bool(b.temporary_hold))
 
     def list(self, bucket, prefix=""):
         return [self._info(b) for b in self.client.list_blobs(bucket, prefix=prefix)]
@@ -111,6 +113,17 @@ class GcsStorage:
         except (NotFound, PreconditionFailed):
             return False
 
+    def set_hold(self, bucket, name, generation, held):
+        """Place or release a temporary hold on exactly this generation. False when it is no longer the live one."""
+        from google.api_core.exceptions import NotFound, PreconditionFailed
+        blob = self.client.bucket(bucket).blob(name)
+        blob.temporary_hold = held
+        try:
+            blob.patch(if_generation_match=int(generation))
+            return True
+        except (NotFound, PreconditionFailed):
+            return False
+
 
 def crc32c_b64(data: bytes) -> str:
     """Cloud Storage's base64 CRC32C, computed in pure Python (tests only)."""
@@ -133,8 +146,14 @@ class FakeStorage:
         self.before_copy = None                  # hook: called (bucket, name) just before a copy
         self.composite: set[tuple[str, str, str]] = set()     # generations stored without an MD5
         self.streamed: list[tuple[str, str, str]] = []        # md5 calls that had to read the data
+        self.held: set[tuple[str, str]] = set()               # live objects under a temporary hold
+
+    class Held(Exception):
+        """Cloud Storage refuses to delete or replace an object under a hold (HTTP 403)."""
 
     def put(self, bucket: str, name: str, data: bytes, composite: bool = False) -> str:
+        if (bucket, name) in self.held:
+            raise FakeStorage.Held(name)
         gen = str(next(self._gen))
         self.live[(bucket, name)] = (gen, data)
         self.versions[(bucket, name, gen)] = data
@@ -143,6 +162,8 @@ class FakeStorage:
         return gen
 
     def remove(self, bucket: str, name: str) -> None:
+        if (bucket, name) in self.held:
+            raise FakeStorage.Held(name)
         self.live.pop((bucket, name), None)
 
     def data(self, bucket: str, name: str) -> bytes | None:
@@ -155,7 +176,7 @@ class FakeStorage:
     def _info(self, bucket, name) -> ObjectInfo:
         gen, data = self.live[(bucket, name)]
         md5 = None if (bucket, name, gen) in self.composite else hashlib.md5(data).hexdigest()
-        return ObjectInfo(name, gen, len(data), crc32c_b64(data), md5)
+        return ObjectInfo(name, gen, len(data), crc32c_b64(data), md5, (bucket, name) in self.held)
 
     def list(self, bucket, prefix=""):
         return [self._info(bucket, n) for n in self.names(bucket, prefix)]
@@ -195,7 +216,17 @@ class FakeStorage:
         live = self.live.get((bucket, name))
         if live is None or live[0] != generation:
             return False
+        if (bucket, name) in self.held:
+            raise FakeStorage.Held(name)
         del self.live[(bucket, name)]
+        return True
+
+    def set_hold(self, bucket, name, generation, held):
+        self.calls.append(("hold" if held else "release", bucket, name, generation))
+        live = self.live.get((bucket, name))
+        if live is None or live[0] != generation:
+            return False
+        (self.held.add if held else self.held.discard)((bucket, name))
         return True
 
     def count(self, op: str) -> int:

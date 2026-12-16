@@ -161,6 +161,12 @@ paths:
         verified from the start. A row with an older generation is ignored. A promoted row is
         final and is never changed. `ignored` and `library_id` are set by people and the LIMS,
         not by this call.
+
+        Files stay in the incoming bucket until a person confirms the delivery. Once it is
+        associated, this call only records the worker's copies: rows in state promoted whose
+        data_uri ends with deliveries/<delivery_id>/<data_name>, the name confirmation gave the
+        file (x-addition, 2026-12-16). Recording a reads file of a library adds its data_file
+        row; until all of a library's files are recorded no run may use it (409).
       requestBody:
         required: true
         content:
@@ -182,7 +188,7 @@ paths:
                   computed_md5: 0123456789abcdef0123456789abcdef
                   vendor_md5: 0123456789abcdef0123456789abcdef
                   state: promoted
-                  data_uri: gs://example-igi-data/deliveries/dlv-000042/delivery-0001/lib1_R1.fastq.gz
+                  data_uri: gs://example-igi-data/deliveries/dlv-000042/LIB-000101_T-RNA-ILM_SQ00012_lib1_R1.fastq.gz
                   is_reads: true
                   manifest_path: delivery-0001/md5sums.txt
       responses:
@@ -735,7 +741,7 @@ components:
     TaskKind:
       enum: [delivery_incomplete, delivery_no_manifest, file_mismatch, file_unlisted, promotion_failed,
              identity_failed, duplicate_library_type, library_withdrawn, library_blocked, run_failed,
-             run_stale, missing_slack_id, checksum_failed, hla_alleles_needed]
+             run_stale, missing_slack_id, checksum_failed, hla_alleles_needed, files_not_kept]
 
     Error:
       type: object
@@ -801,6 +807,11 @@ components:
         completed_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
         closed_by: {type: [string, 'null']}
         counts: {$ref: '#/components/schemas/DeliveryCounts'}
+        copying:
+          x-addition: true
+          description: 'Files of a confirmed delivery the worker has still to copy into the data bucket (0 before confirmation).'
+          type: integer
+          minimum: 0
 
     DeliveryDetail:
       allOf:
@@ -834,7 +845,9 @@ components:
         vendor_md5: {oneOf: [{$ref: '#/components/schemas/Md5Hex'}, {type: 'null'}]}
         state: {$ref: '#/components/schemas/DeliveryFileState'}
         data_uri:
-          description: 'Set when promoted: gs://<data bucket>/deliveries/<delivery_id>/<original relative path>.'
+          description: |
+            Set when promoted (copied after confirmation): gs://<data bucket>/deliveries/<delivery_id>/<data_name>.
+            Files promoted before 2026-12-16 were copied on arrival and keep <original relative path>.
           oneOf: [{$ref: '#/components/schemas/GcsUri'}, {type: 'null'}]
         is_reads: {type: boolean}
         manifest_path: {type: [string, 'null'], maxLength: 1024}
@@ -849,6 +862,15 @@ components:
             library_id: {oneOf: [{$ref: '#/components/schemas/LibraryId'}, {type: 'null'}]}
             canonical_name:
               description: 'The nomenclature v2.3 name (SampleID_Tag_OutputID...), set by the LIMS on confirmation. Never sent to Slack.'
+              type: [string, 'null']
+            data_name:
+              x-addition: true
+              description: |
+                Set by the LIMS on confirmation: the file's name under deliveries/<delivery_id>/ in the data bucket,
+                where the worker copies it. Reads of a library take their v2.3 name (canonical_name, with the
+                subfolder after the output ID when two would clash); other files keep their relative path. Null for
+                reads marked as belonging to no library (they stay in the incoming bucket) and for files copied
+                before 2026-12-16. Never sent to Slack.
               type: [string, 'null']
             updated_at: {$ref: '#/components/schemas/Timestamp'}
 
@@ -961,6 +983,10 @@ components:
           properties:
             status: {type: [string, 'null']}
             note: {type: [string, 'null']}
+        data_ready:
+          x-addition: true
+          description: 'Every file of the library is in the data bucket; a run may use it.'
+          type: boolean
         cumulative_checks:
           x-addition: true
           description: |

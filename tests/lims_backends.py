@@ -28,7 +28,10 @@ class FakeLims:
         return self.clock().strftime("%Y-%m-%dT%H:%M:%SZ")
 
     def _dict(self, d):
-        return dict(d)
+        out = dict(d)
+        out["copying"] = sum(1 for f in self.files[d["delivery_id"]].values() if _to_copy(f)) \
+            if d["state"] == "associated" else 0
+        return out
 
     def send(self, method, path, body, params):
         p = path[len("/api"):]
@@ -50,17 +53,27 @@ class FakeLims:
             did = parts[1]
             d = self.deliveries[did]
             if method == "GET":
-                return 200, {**d, "files": [dict(f) for f in self.files[did].values()],
+                return 200, {**self._dict(d), "files": [dict(f) for f in self.files[did].values()],
                              "libraries": [lib for lib in self.libraries if lib["delivery_id"] == did]}
             if method == "PATCH":
                 if d["state"] == "associated":
                     return 409, {"error": "final"}
                 if body["state"] == "awaiting_association" and not all(
-                        f["state"] == "promoted" for f in self.files[did].values()):
-                    return 409, {"error": "every file must be promoted"}
+                        _ready(f, d["unverified"]) for f in self.files[did].values()):
+                    return 409, {"error": "every file must be verified"}
                 d["state"] = body["state"]
                 return 200, self._dict(d)
             if method == "PUT" and parts[2] == "files":
+                if d["state"] == "associated":           # the worker's copies, under the names confirmation gave
+                    for f in body["files"]:
+                        old = self.files[did].get(f["incoming_path"])
+                        if old is None or old["data_name"] is None or f["state"] != "promoted" or \
+                                not f["data_uri"].endswith(f"/deliveries/{did}/{old['data_name']}"):
+                            return 409, {"error": "only copies under confirmed names"}
+                    for f in body["files"]:
+                        self.files[did][f["incoming_path"]].update(state="promoted", data_uri=f["data_uri"],
+                                                                   computed_md5=f["computed_md5"])
+                    return 200, {}
                 for f in body["files"]:
                     old = self.files[did].get(f["incoming_path"])
                     if old and old["state"] == "promoted":
@@ -70,7 +83,7 @@ class FakeLims:
                     if old is None or int(f["generation"]) > int(old["generation"]):
                         d["last_upload_at"] = self._now()
                     self.files[did][f["incoming_path"]] = {"ignored": False, "library_id": None, "data_uri": None,
-                                                           "canonical_name": None, **f}
+                                                           "canonical_name": None, "data_name": None, **f}
                 return 200, {}
             if method == "PUT" and parts[2] == "proposals":
                 self.proposals[did] = body["proposals"]
@@ -98,6 +111,19 @@ class FakeLims:
     def close_unverified(self, did):
         self.deliveries[did]["unverified"] = True
 
+    def confirm(self, did, ignored=()):
+        """Every proposal confirmed as it stands; returns {incoming_path: data_name}. Reads take a stand-in v2.3 name."""
+        d = self.deliveries[did]
+        assert d["state"] == "awaiting_association"
+        for n, (path, f) in enumerate(sorted(self.files[did].items())):
+            rel = path.split("/", 1)[1]
+            if path in ignored:
+                f.update(ignored=True, data_name=None)
+            else:
+                f["data_name"] = f"LIB-1_T-RNA-ILM_SQ{n + 1:05d}_{rel.rsplit('/', 1)[-1]}" if f["is_reads"] else rel
+        d["state"] = "associated"
+        return {p: f["data_name"] for p, f in self.files[did].items()}
+
     def open_tasks(self):
         return [t for t in self.tasks.values() if t["state"] == "open"]
 
@@ -119,6 +145,16 @@ class FakeLims:
 
     def close(self):
         pass
+
+
+def _ready(f, unverified):
+    return f["state"] in ("verified", "promoted") or (unverified and f["state"] == "unlisted"
+                                                      and f.get("computed_md5") is not None)
+
+
+def _to_copy(f):
+    return f.get("data_name") is not None and (f["state"] != "promoted"
+                                               or not (f.get("data_uri") or "").endswith("/" + f["data_name"]))
 
 
 class RealLims:
@@ -154,6 +190,24 @@ class RealLims:
     def close_unverified(self, did):
         r = self.person.post(f"/deliveries/{did}/close", json={"reason": "vendor sent no checksums; confirmed by email"})
         assert r.status_code == 200, r.get_json()
+
+    def confirm(self, did, ignored=()):
+        """A person confirms every proposal as it stands (a new library on a fresh tube; reasons given for any doubt).
+        Returns {incoming_path: data_name}."""
+        detail = self.delivery(did)
+        libs = []
+        for lib in detail["libraries"]:
+            fl = [f["incoming_path"] for f in detail["files"]
+                  if f["library_id"] == lib["library_id"] and f["incoming_path"] not in ignored]
+            if not fl:
+                continue
+            entry = {"library_id": lib["library_id"], "files": fl, "reason": "test"}
+            if not lib.get("submitted_at") and not lib.get("topup_of"):
+                entry.update(lims_number=self.tube(), library_type="ar-rna-tumor")
+            libs.append(entry)
+        r = self.person.post(f"/deliveries/{did}/confirm", json={"libraries": libs, "ignored": list(ignored)})
+        assert r.status_code == 200, r.get_json()
+        return {f["incoming_path"]: f["data_name"] for f in self.delivery(did)["files"]}
 
     def open_tasks(self):
         return self.send("GET", "/api/tasks", None, {"state": "open"})[1]["tasks"]

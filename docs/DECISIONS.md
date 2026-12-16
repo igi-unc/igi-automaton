@@ -10,7 +10,7 @@
 
 | # | Question | Decision |
 | --- | --- | --- |
-| W1 | Rename files on ingest (v2.3 Section 6)? | No. Cloud Storage has no links, so objects keep their original names and the LIMS records each file's v2.3 name as `canonical_name`. |
+| W1 | Rename files on ingest (v2.3 Section 6)? | Superseded on 2026-12-16: files stay in incoming (held) until a person confirms the delivery; the worker then copies them into the data bucket under the name confirmation gives (`data_name`: a reads file's v2.3 name, any other file's relative path). The 2026-12-09 answer (keep original names, copy on arrival) still describes deliveries copied before then. |
 | W2 | Tumor or normal: library type or tube? | The tube's specimen, checked against the library type's role at confirmation. Tumor specimens come from the LIMS configuration, per cohort where needed (AML blood and marrow are tumor). A disagreement needs a reason. |
 | W3 | Output IDs | Issued by the LIMS when a user records a sequencing submission: one library per requested type, created before data arrives, its output ID on the facility's sample sheet. Data with no submitted library gets an output ID at confirmation. Build spec updated. |
 | W4 | Library types to v2.3 tags | One-to-one, as in `contracts/library_types.yaml`. |
@@ -70,7 +70,9 @@
 - `canonical_name` (W1) is `<LIB sample ID>_<tag>_<output ID>` followed by the run's part of the original
   name (what follows the output ID), or by `_` and the whole original name when it carries none. It is
   the one field in the API that contains a sample ID, by definition; it is returned by
-  `GET /api/deliveries/{id}` for runners to stage files under and must never reach Slack or logs.
+  `GET /api/deliveries/{id}` and must never reach Slack or logs. Since 2026-12-16 it is also the
+  file's object name in the data bucket (`data_name`); two files of one delivery that would share it take
+  their subfolder after the output ID.
 - Assignee roles: `admins` are active admin accounts, `confirmers` active user and admin accounts,
   `subscribers_*` accounts in `notification_subscription` (pages for it arrive in WP3). Mentions use
   `account.slack_user_id`; accounts without one are skipped.

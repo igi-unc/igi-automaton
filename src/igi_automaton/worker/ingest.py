@@ -1,12 +1,18 @@
-"""Ingest (WP4): verify vendor uploads, promote them, track delivery state and propose libraries.
+"""Ingest (WP4): verify vendor uploads, track delivery state, propose libraries, and copy confirmed files.
 
 Build spec, Delivery completeness and Association. Every call recomputes from the incoming bucket
 and the LIMS, so a repeated or missed event changes nothing; the scheduler tick catches up.
 
 A delivery is one top-level folder under a vendor's incoming folder:
 ``<vendor folder>/<delivery folder>/<relative path>``. The LIMS keys files by ``incoming_path``,
-which is ``<delivery folder>/<relative path>``. A promoted file lives at
-``gs://<data bucket>/deliveries/<delivery id>/<relative path>`` and never moves again.
+which is ``<delivery folder>/<relative path>``. Files stay in the incoming bucket until a person confirms
+the delivery: once it is complete each is held there (a temporary hold, so neither the vendor nor anyone
+else can delete or replace it). Confirmation names each file (``data_name``: a reads file's nomenclature
+v2.3 name, any other file's own relative path); the worker then copies it to
+``gs://<data bucket>/deliveries/<delivery id>/<data_name>``, checks the copy, tells the LIMS, and deletes
+the incoming object. Reads a person marked as belonging to no library are not copied: their hold is
+released and a task asks someone to deal with them. Deliveries promoted on arrival before 2026-12-16
+keep their original names.
 """
 from __future__ import annotations
 
@@ -88,15 +94,16 @@ class Ingest:
 
     def poll(self) -> list[Outcome]:
         """The tick: every delivery folder in the incoming bucket, plus every open delivery in the LIMS
-        (timeouts and deliveries a person closed keep moving without new uploads)."""
+        (timeouts and deliveries a person closed keep moving without new uploads) and every confirmed one
+        with files still to copy."""
         pairs: set[tuple[str, str]] = set()
         for o in self.storage.list(self.incoming):
             parts = o.name.split("/")
             if len(parts) >= 3 and parts[0] in self.s.vendors and parts[1]:
                 pairs.add((parts[0], parts[1]))
         folder_of = {code: folder for folder, code in self.s.vendors.items()}
-        for d in self.lims.deliveries(["receiving", "incomplete"]):
-            if d["vendor"] in folder_of:
+        for d in self.lims.deliveries(["receiving", "incomplete", "associated"]):
+            if d["vendor"] in folder_of and (d["state"] != "associated" or d.get("copying")):
                 pairs.add((folder_of[d["vendor"]], d["folder"]))
         out = []
         for vfolder, dfolder in sorted(pairs):
@@ -112,21 +119,20 @@ class Ingest:
         vendor = self.s.vendors[vfolder]
         d = self.lims.delivery(vendor, dfolder)
         did = d["delivery_id"]
-        if d["state"] == "associated":
-            return Outcome(did, d["state"], note="associated; nothing to do")
-        detail = self.lims.delivery_detail(did)
-        known = {f["incoming_path"]: f for f in detail["files"]}
         base = f"{vfolder}/"
         objs: dict[str, ObjectInfo] = {}
         for o in self.storage.list(self.incoming, f"{vfolder}/{dfolder}/"):
             if not o.name.endswith("/"):
                 objs[o.name[len(base):]] = o
+        if d["state"] == "associated":
+            return self._copy_confirmed(did, objs)
+        detail = self.lims.delivery_detail(did)
+        known = {f["incoming_path"]: f for f in detail["files"]}
         unverified = bool(detail["unverified"])
         out = Outcome(did, d["state"])
 
         listed, manifest_paths = self._read_manifests(dfolder, objs, known)
         updates: dict[str, dict] = {}
-        promote: list[str] = []
 
         # Checksums first, together: most come from Cloud Storage; large parts-uploads go to hash jobs.
         need = []
@@ -144,7 +150,7 @@ class Ingest:
         for path, o in sorted(objs.items()):
             k = known.get(path)
             if k and k["state"] == "promoted":
-                continue                           # final; a later upload to the same path needs a new delivery
+                continue                           # copied on arrival (before 2026-12-16); final
             is_manifest = path in manifest_paths
             same = k is not None and k["generation"] == o.generation
             computed = (k["computed_md5"] if same else None) or hashed.get(o.name)
@@ -152,7 +158,9 @@ class Ingest:
             if computed is None and o in need and o.name not in waiting:
                 continue                           # replaced while reading; the next pass sees the new version
             if is_manifest:
-                state = "landed"
+                computed = computed or o.md5 or (self.storage.md5(self.incoming, o.name, o.generation)
+                                                 if o.size <= manifests.MAX_MANIFEST_BYTES else None)
+                state = "verified" if computed else "landed"
             elif vendor_md5 is None:
                 state = "unlisted"
             elif computed is None:
@@ -164,8 +172,6 @@ class Ingest:
                    "vendor_md5": vendor_md5, "manifest_path": mpath}
             if not same or any(k.get(f) != row[f] for f in ("state", "computed_md5", "vendor_md5", "manifest_path")):
                 updates[path] = row
-            if state == "verified" or (unverified and state == "unlisted" and computed is not None):
-                promote.append(path)
             if state == "mismatch":
                 out.tasks += self._task("file_mismatch", {"type": "delivery_file", "id": f"{did}/{path}"},
                                         _key("file_mismatch", did, _path_hash(path)))
@@ -179,31 +185,85 @@ class Ingest:
             for path, row in updates.items():
                 known[path] = {**known.get(path, {}), **row}
 
-        for path in promote:
-            if self._promote(did, dfolder, path, objs[path], known[path], out):
-                known[path]["state"] = "promoted"
-
-        self._recover_copies(did, dfolder, objs, known, out)
-
-        # Manifests are promoted last: they are read on every pass until the files they list are done.
-        others = [f for p, f in known.items() if p not in manifest_paths]
-        if manifest_paths and all(f["state"] == "promoted" for f in others) and not self._missing(listed, known, objs):
-            for path in sorted(manifest_paths):
-                if path in objs and known.get(path, {}).get("state") != "promoted":
-                    o = objs[path]
-                    try:
-                        md5 = self.storage.md5(self.incoming, o.name, o.generation)
-                    except Gone:
-                        continue
-                    row = {"incoming_path": path, "generation": o.generation, "size": o.size, "state": "verified",
-                           "is_reads": False, "computed_md5": md5, "vendor_md5": None, "manifest_path": None}
-                    self.lims.put_files(did, [row])
-                    known[path] = {**known.get(path, {}), **row}
-                    if self._promote(did, dfolder, path, o, known[path], out):
-                        known[path]["state"] = "promoted"
-
-        out.state = self._delivery_state(did, detail, listed, manifest_paths, known, objs, unverified, out)
+        out.state = self._delivery_state(did, vfolder, detail, listed, manifest_paths, known, objs, unverified,
+                                         bool(updates), out)
+        self._hold(objs.values(), out.state == "awaiting_association")
         return out
+
+    def _hold(self, objs, held: bool) -> None:
+        """A complete delivery is frozen until it is confirmed; one still receiving stays the vendor's to change."""
+        for o in objs:
+            if o.held != held:
+                self.storage.set_hold(self.incoming, o.name, o.generation, held)
+
+    # ------------------------------------------------------------------ after confirmation
+
+    def _copy_confirmed(self, did: str, objs: dict[str, ObjectInfo]) -> Outcome:
+        """Copy each file confirmation named into the data bucket under that name, check the copy, record it, then
+        delete the incoming object. Also finishes a pass that stopped after copying, and re-copies a file that a
+        re-confirmation renamed (the earlier copy stays: nothing is deleted from the data bucket)."""
+        detail = self.lims.delivery_detail(did)
+        out = Outcome(did, detail["state"])
+        leftovers = []
+        for f in sorted(detail["files"], key=lambda f: f["incoming_path"]):
+            path, o = f["incoming_path"], objs.get(f["incoming_path"])
+            name = f.get("data_name")
+            if name is None:                       # reads that belong to no library, or copied before 2026-12-16
+                if o is not None:
+                    if o.held:
+                        self.storage.set_hold(self.incoming, o.name, o.generation, False)
+                    leftovers.append(path)
+                continue
+            dest = f"deliveries/{did}/{name}"
+            uri = f"gs://{self.data}/{dest}"
+            if not (f["state"] == "promoted" and f.get("data_uri") == uri):
+                if not self._copy_one(did, f, o, dest, uri, out):
+                    continue
+            if o is not None and o.generation == f["generation"]:
+                if o.held:
+                    self.storage.set_hold(self.incoming, o.name, o.generation, False)
+                self.storage.delete_generation(self.incoming, o.name, o.generation)
+        if leftovers:
+            out.tasks += self._task("files_not_kept", {"type": "delivery", "id": did}, _key("files_not_kept", did))
+            out.note = f"{len(leftovers)} file(s) left in incoming"
+        return out
+
+    def _copy_one(self, did, f, o: ObjectInfo | None, dest, uri, out: Outcome) -> bool:
+        path = f["incoming_path"]
+        if o is not None and o.generation == f["generation"]:
+            src = (self.incoming, o.name, o)
+        elif o is None and f["state"] == "promoted" and f.get("data_uri"):
+            bucket, _, name = f["data_uri"][5:].partition("/")
+            info = self.storage.stat(bucket, name)
+            src = (bucket, name, info) if info else None
+        else:
+            src = None
+        if src is None:
+            info = self.storage.stat(self.data, dest)      # a pass that stopped after copying
+            if info is None or info.size != f["size"]:
+                out.tasks += self._task("promotion_failed", {"type": "delivery_file", "id": f"{did}/{path}"},
+                                        _key("promotion_failed", did, _path_hash(path)))
+                return False
+            copy = info
+        else:
+            bucket, name, info = src
+            try:
+                copy = self.storage.copy_if_live(bucket, name, info.generation, self.data, dest)
+            except SourceChanged:
+                out.tasks += self._task("promotion_failed", {"type": "delivery_file", "id": f"{did}/{path}"},
+                                        _key("promotion_failed", did, _path_hash(path)))
+                return False
+            if copy.size != info.size or (info.crc32c and copy.crc32c and copy.crc32c != info.crc32c):
+                out.tasks += self._task("promotion_failed", {"type": "delivery_file", "id": f"{did}/{path}"},
+                                        _key("promotion_failed", did, _path_hash(path)))
+                return False
+        md5 = f.get("computed_md5") or self.storage.md5(self.data, dest, copy.generation)
+        self.lims.put_files(did, [{"incoming_path": path, "generation": f["generation"], "size": f["size"],
+                                   "state": "promoted", "is_reads": f["is_reads"], "computed_md5": md5,
+                                   "vendor_md5": f.get("vendor_md5"), "manifest_path": f.get("manifest_path"),
+                                   "data_uri": uri}])
+        out.promoted.append(path)
+        return True
 
     # ------------------------------------------------------------------ pieces
 
@@ -240,47 +300,6 @@ class Ingest:
     def _missing(self, listed, known, objs) -> list[str]:
         return [p for p in listed if p not in objs and known.get(p, {}).get("state") != "promoted"]
 
-    def _dest(self, did: str, dfolder: str, path: str) -> str:
-        return f"deliveries/{did}/{path[len(dfolder) + 1:]}"
-
-    def _promote(self, did, dfolder, path, o: ObjectInfo, row: dict, out: Outcome) -> bool:
-        """Copy exactly the verified generation, check the copy, record it, then delete the incoming object."""
-        dest = self._dest(did, dfolder, path)
-        try:
-            copy = self.storage.copy_if_live(self.incoming, o.name, o.generation, self.data, dest)
-        except SourceChanged:
-            return False                           # replaced; the new version is verified from the start
-        if copy.size != o.size or (o.crc32c and copy.crc32c and copy.crc32c != o.crc32c):
-            out.tasks += self._task("promotion_failed", {"type": "delivery_file", "id": f"{did}/{path}"},
-                                    _key("promotion_failed", did, _path_hash(path)))
-            return False
-        md5 = row.get("computed_md5")
-        if md5 is None:                            # a file promoted without a vendor checksum (closed delivery)
-            md5 = self.storage.md5(self.data, dest, copy.generation)
-        self.lims.put_files(did, [{"incoming_path": path, "generation": o.generation, "size": o.size,
-                                   "state": "promoted", "is_reads": row["is_reads"], "computed_md5": md5,
-                                   "vendor_md5": row.get("vendor_md5"), "manifest_path": row.get("manifest_path"),
-                                   "data_uri": f"gs://{self.data}/{dest}"}])
-        row["computed_md5"] = md5
-        self.storage.delete_generation(self.incoming, o.name, o.generation)
-        out.promoted.append(path)
-        return True
-
-    def _recover_copies(self, did, dfolder, objs, known, out):
-        """A pass that stopped after copying (or after deleting) but before telling the LIMS: finish it."""
-        for path, f in known.items():
-            if f["state"] in ("verified",) and path not in objs:
-                dest = self._dest(did, dfolder, path)
-                info = self.storage.stat(self.data, dest)
-                if info and info.size == f["size"] and f.get("computed_md5"):
-                    self.lims.put_files(did, [{"incoming_path": path, "generation": f["generation"], "size": f["size"],
-                                               "state": "promoted", "is_reads": f["is_reads"],
-                                               "computed_md5": f["computed_md5"], "vendor_md5": f.get("vendor_md5"),
-                                               "manifest_path": f.get("manifest_path"),
-                                               "data_uri": f"gs://{self.data}/{dest}"}])
-                    f["state"] = "promoted"
-                    out.promoted.append(path)
-
     def _task(self, kind: str, subject: dict, key: str) -> list[str]:
         t = self.lims.open_task(kind, subject, key, DELIVERY_ROLES)
         return [t["task_id"]]
@@ -289,17 +308,18 @@ class Ingest:
         t = _when(ts)
         return t is not None and (self.clock() - t).total_seconds() >= hours * 3600
 
-    def _delivery_state(self, did, detail, listed, manifest_paths, known, objs, unverified, out) -> str:
+    def _delivery_state(self, did, vfolder, detail, listed, manifest_paths, known, objs, unverified, changed,
+                        out) -> str:
         state = detail["state"]
         last = detail.get("last_upload_at") or detail.get("first_seen")
         missing = self._missing(listed, known, objs)
         files = list(known.values())
-        all_promoted = bool(files) and all(f["state"] == "promoted" for f in files)
+        all_ready = bool(files) and all(_ready(f, unverified) for f in files)
         t = self.s.timeouts
 
-        if all_promoted and (manifest_paths or unverified) and not missing:
-            if state != "awaiting_association" or out.promoted:   # a file added later (a sample sheet): propose again
-                out.proposals = self._propose(did)
+        if all_ready and (manifest_paths or unverified) and not missing:
+            if state != "awaiting_association" or changed:   # a file added later (a sample sheet): propose again
+                out.proposals = self._propose(did, vfolder)
                 state = self.lims.set_delivery_state(did, "awaiting_association")["state"]
             return state
         if state == "awaiting_association":       # files arrived after the proposals: back to receiving
@@ -314,7 +334,7 @@ class Ingest:
             out.tasks += self._task("delivery_no_manifest", {"type": "delivery", "id": did}, _key("delivery_no_manifest", did))
         unlisted = [p for p, f in known.items() if f["state"] == "unlisted"]
         if manifest_paths and unlisted and not missing and \
-                all(f["state"] in ("promoted", "unlisted") or p in manifest_paths for p, f in known.items()):
+                all(f["state"] in ("verified", "promoted", "unlisted") or p in manifest_paths for p, f in known.items()):
             for p in unlisted:
                 out.tasks += self._task("file_unlisted", {"type": "delivery_file", "id": f"{did}/{p}"},
                                         _key("file_unlisted", did, _path_hash(p)))
@@ -322,7 +342,7 @@ class Ingest:
 
     # ------------------------------------------------------------------ proposals
 
-    def _propose(self, did: str) -> int:
+    def _propose(self, did: str, vfolder: str) -> int:
         detail = self.lims.delivery_detail(did)
         reads = [f for f in detail["files"] if f["is_reads"] and not f["ignored"]]
         if not reads:
@@ -330,25 +350,29 @@ class Ingest:
             return 0
         open_libs = [lib for lib in self.lims.libraries(["submitted", "proposed"])
                      if lib["state"] == "submitted" or lib["delivery_id"] == did]
-        sheet = self._sheet(detail, [f["incoming_path"] for f in reads])
+        sheet = self._sheet(detail, vfolder, [f["incoming_path"] for f in reads])
         with_data = self.lims.libraries(list(HAS_DATA))
         proposals = propose(reads, open_libs, {t["code"]: t for t in contracts.library_types()}, sheet, with_data)
         self.lims.put_proposals(did, proposals)
         return len(proposals)
 
 
-    def _sheet(self, detail: dict, paths: list[str]) -> dict[str, "samplesheets.Entry"]:
-        """Read files the delivery's promoted sample sheets map to output IDs."""
+    def _sheet(self, detail: dict, vfolder: str, paths: list[str]) -> dict[str, "samplesheets.Entry"]:
+        """Read files the delivery's verified sample sheets map to output IDs."""
         entries = []
         for f in detail["files"]:
-            if not samplesheets.is_sheet_name(f["incoming_path"]) or f["state"] != "promoted" or not f.get("data_uri"):
+            if not samplesheets.is_sheet_name(f["incoming_path"]) or not _ready(f, bool(detail["unverified"])):
                 continue
-            bucket, _, name = f["data_uri"][5:].partition("/")
-            info = self.storage.stat(bucket, name)
-            if info is None:
+            if f["state"] == "promoted" and f.get("data_uri"):
+                bucket, _, name = f["data_uri"][5:].partition("/")
+                info = self.storage.stat(bucket, name)
+                gen = info.generation if info else None
+            else:
+                bucket, name, gen = self.incoming, f"{vfolder}/{f['incoming_path']}", f["generation"]
+            if gen is None:
                 continue
             try:
-                text = self.storage.read_text(bucket, name, info.generation, samplesheets.MAX_SHEET_BYTES)
+                text = self.storage.read_text(bucket, name, gen, samplesheets.MAX_SHEET_BYTES)
             except Gone:
                 continue
             found, problems = samplesheets.parse(f["incoming_path"], text)
@@ -361,6 +385,12 @@ class Ingest:
         if problems:
             log.warning("sample sheets disagree about %d file(s); left for the person confirming", len(problems))
         return out
+
+
+def _ready(f: dict, unverified: bool) -> bool:
+    """Verified (or, in a delivery a person closed unverified, checksummed): the LIMS's own rule."""
+    return f["state"] in ("verified", "promoted") or (unverified and f["state"] == "unlisted"
+                                                      and f.get("computed_md5") is not None)
 
 
 # ---------------------------------------------------------------------- matching (pure)

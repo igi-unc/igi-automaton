@@ -16,6 +16,9 @@ from LIMS state and is safe to repeat.
 3. Follow: a running run's _run/status.json becomes the LIMS progress; the Batch job's state decides
    the end. After a QC run, quick-qc's verdicts are posted per library and each library moves to
    eligible or blocked. A failed run is never relaunched automatically: a person retries it.
+4. Summarize (build spec, Results): a succeeded run of a workflow that has a summarizer, with no summary or one
+   from an older version of it, is summarized from its published files and the summary sent to the LIMS; a
+   few runs per tick.
 
 Logs carry run ids and counts, never file names.
 """
@@ -27,7 +30,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from .. import contracts, raft_manifest
+from .. import contracts, raft_manifest, summaries
 from ..gcs import join
 from . import batch as B
 from .lims import Conflict, Lims, LimsError
@@ -39,6 +42,8 @@ ACTIVE = ["queued", "running"]
 RUN_ROLES = ["subscribers_runs", "admins"]          # a failed or silent run
 ADMINS = ["admins"]                                 # an identity FAIL (build spec, QC and the gate)
 CONFIRMERS = ["confirmers"]                         # HLA alleles a rule workflow waits for
+SUMMARIES_PER_TICK = 2
+SUMMARY_READ_MAX = 64 * 1024 * 1024                 # a summarizer never downloads a file bigger than this
 
 
 def now() -> str:
@@ -59,6 +64,7 @@ class Summary:
     progressed: int = 0
     succeeded: int = 0
     failed: int = 0
+    summarized: int = 0
     problems: list[str] = field(default_factory=list)
 
 
@@ -99,7 +105,7 @@ class Runs:
     # ---------------------------------------------------------------- the tick
     def tick(self) -> Summary:
         out = Summary()
-        for step in (self.queue_qc, self.queue_due, self.launch_queued, self.follow_running):
+        for step in (self.queue_qc, self.queue_due, self.launch_queued, self.follow_running, self.summarize):
             try:
                 step(out)
             except LimsError as e:
@@ -390,6 +396,40 @@ class Runs:
             "phase": "summarizing", "message": f"{len(outputs['files'])} result files published"}})
         out.succeeded += 1
         log.info("run %s succeeded (%d files)", run["run_id"], len(outputs["files"]))
+
+    # ---------------------------------------------------------------- 4. summaries
+    def summarize(self, out: Summary, table: dict | None = None) -> None:
+        table = summaries.summarizers() if table is None else table
+        for workflow, (name, fn) in table.items():
+            for run in self.lims.runs(["succeeded"], workflow=workflow):
+                if "summary" not in run:                # a LIMS without summaries
+                    return
+                if (run["summary"] or {}).get("summarizer") == name or not run.get("results_uri"):
+                    continue
+                if out.summarized >= SUMMARIES_PER_TICK:
+                    return
+                body = self.summary(run, name, fn)
+                try:
+                    self.lims.put_summary(run["run_id"], body)
+                except LimsError as e:
+                    if e.status != 400:
+                        raise
+                    log.error("run %s: the LIMS refused its summary: %s", run["run_id"], e)
+                    self.lims.put_summary(run["run_id"], summaries.failed(name, "the LIMS refused the summary"))
+                out.summarized += 1
+                log.info("run %s summarized (%s, %s)", run["run_id"], name, body["status"])
+
+    def summary(self, run: dict, name: str, fn) -> dict:
+        outputs = self.gcs.read_json(join(run["results_uri"], "_run", "outputs.json"))
+        if not outputs or not isinstance(outputs.get("files"), list):
+            return summaries.failed(name, "the run's list of result files (outputs.json) could not be read")
+        sizes = {f["uri"]: f.get("size") or 0 for f in outputs["files"]}
+
+        def read(uri: str) -> bytes | None:
+            if sizes.get(uri, 0) > SUMMARY_READ_MAX:
+                raise ValueError("too big to summarize")
+            return self.gcs.read_bytes(uri)
+        return fn(run, summaries.Files(run["results_uri"], outputs["files"], read))
 
     def post_qc(self, run: dict, files: list[dict]) -> None:
         """quick-qc's verdicts to the LIMS, then each library to eligible or blocked."""

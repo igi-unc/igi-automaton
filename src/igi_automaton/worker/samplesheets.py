@@ -12,7 +12,7 @@ sample sheet. It is a tab- or comma-separated file named ``sample_sheet.tsv``, `
 ``output_id`` is required. ``lims_number`` and ``library_type`` are optional cross-checks: when given,
 they must agree with the submitted library, or the files are left for the person confirming. Other
 columns are ignored. Like any other file, the sheet needs a checksum (a manifest line or a ``.md5``
-sidecar) before it is promoted, and only a promoted sheet is read.
+sidecar): only a verified sheet is read (from the incoming bucket, where it stays until confirmation).
 """
 from __future__ import annotations
 

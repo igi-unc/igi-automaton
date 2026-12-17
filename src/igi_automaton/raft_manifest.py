@@ -52,8 +52,9 @@ def file_prefix(basenames: list[str]) -> str:
 
 
 def staged_name(library: dict, uri: str) -> str:
-    """The file's name in RAFT's FASTQ folder. Original names keep File_Prefix working; two libraries
-    whose files share a name would collide, so each name must be unique within a run."""
+    """The file's name in RAFT's FASTQ folder: its name in the data bucket (its v2.3 name since 2026-12-16,
+    the vendor's name before), which File_Prefix matches. Two libraries whose files share a name would
+    collide, so each name must be unique within a run."""
     return posixpath.basename(uri)
 
 

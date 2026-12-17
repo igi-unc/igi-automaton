@@ -219,6 +219,7 @@ class Runs:
             mine = [f["uri"] for f in outputs[src["run_id"]] if f.get("library_id") == lib["library_id"]]
             extract = [u for u in mine if u.endswith(".somalier_extract.gz")]
             pileup = [u for u in mine if u.endswith(".identity.pileup")]
+            barcodes = [u for u in mine if u.endswith(".barcodes.tsv.gz")]   # a VDJ library's cells meet these
             if len(extract) != 1:
                 log.warning("run %s: L%s has no identity profile from %s; not compared", run["run_id"],
                             lib["library_id"], src["run_id"])
@@ -227,6 +228,7 @@ class Runs:
             run_name = extract[0].rsplit("/", 1)[-1][:-len(".somalier_extract.gz")].split("__")[-1]
             priors.append({"library_id": lib["library_id"], "library_type": lib["library_type"], "run_name": run_name,
                            "somalier_extract": extract[0], "pileup": pileup[0] if len(pileup) == 1 else None,
+                           "barcodes": barcodes[0] if len(barcodes) == 1 else None,
                            "label": f"{raft_manifest.lib_name(lib)}, QC {src['run_id']}"})
         return priors
 

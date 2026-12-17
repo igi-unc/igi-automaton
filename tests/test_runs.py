@@ -61,6 +61,22 @@ def test_identity_is_not_judged_for_unassessable_types():
     assert {x["status"] for x in r["checks"] if x["check"].startswith("identity.")} == {"NA"}
 
 
+def test_a_vdj_library_judged_by_its_cells_keeps_its_identity_verdict():
+    from igi_automaton.worker.qc_results import not_assessable
+    r = {"library": "L13", "qc_status": "FAIL", "status_reason": "failed: identity.patient", "checks": [
+        {"check": "identity.cell_barcodes", "status": "FAIL", "reason": "different cells"},
+        {"check": "identity.patient", "status": "FAIL", "reason": "from cell barcodes: different cells"},
+        {"check": "identity.same_person", "status": "FAIL", "reason": "from cell barcodes: different cells"}]}
+    not_assessable(r, "ar-tcr-tumor")
+    assert r["qc_status"] == "FAIL" and {x["status"] for x in r["checks"]} == {"FAIL"}
+    # without a single-cell RNA library to compare with, quick-qc says NA and the type rule applies as before
+    r = {"library": "L13", "qc_status": "WARN", "status_reason": None, "checks": [
+        {"check": "identity.cell_barcodes", "status": "NA", "reason": None},
+        {"check": "identity.patient", "status": "WARN", "reason": "too few"}]}
+    not_assessable(r, "ar-tcr-tumor")
+    assert r["qc_status"] == "PASS" and r["checks"][1]["status"] == "NA"
+
+
 def test_dna_sex_is_compared_with_the_recorded_sex():
     from igi_automaton.worker.qc_results import inferred_sex, recorded_sex
     base = lambda: {"library": "L7", "qc_status": "PASS", "status_reason": None,
@@ -337,7 +353,8 @@ def test_a_qc_run_compares_with_the_earlier_libraries_that_passed():
              "identity": {"status": "PASS"}},
             {"library_id": 5, "library_type": "ad-wgs-tumor", "state": "eligible", "qc": {"status": "warn", "run_id": "wrk-000006"},
              "identity": {"status": "PASS"}},                                      # admitted by a QC bypass
-            {"library_id": 6, "library_type": "ar-ont-tumor", "state": "eligible", "qc": ok, "identity": {"status": "PASS"}}]
+            {"library_id": 6, "library_type": "ar-ont-tumor", "state": "eligible", "qc": ok, "identity": {"status": "PASS"}},
+            {"library_id": 7, "library_type": "ar-gex-tumor", "state": "eligible", "qc": ok, "identity": {"status": "PASS"}}]
     old = f"gs://{RES}/P105/qc/wrk-000006/"
     gcs = FakeGcs()
     qc = old + "IGI/P105/{0}/qc/IGI__P105__{0}"
@@ -345,7 +362,9 @@ def test_a_qc_run_compares_with_the_earlier_libraries_that_passed():
         {"uri": qc.format("nd-wes-normal") + ".somalier_extract.gz", "library_id": 1},
         {"uri": qc.format("nd-wes-normal") + ".identity.pileup", "library_id": 1},
         {"uri": qc.format("ad-wes-tumor") + ".somalier_extract.gz", "library_id": 2},
-        {"uri": qc.format("ad-wes-tumor") + ".metrics.json", "library_id": 2}]})   # L6: no profile published
+        {"uri": qc.format("ad-wes-tumor") + ".metrics.json", "library_id": 2},
+        {"uri": qc.format("ar-gex-tumor") + ".somalier_extract.gz", "library_id": 7},
+        {"uri": qc.format("ar-gex-tumor") + ".barcodes.tsv.gz", "library_id": 7}]})   # L6: no profile published
     runs_ = [{"run_id": "wrk-000006", "state": "succeeded", "results_uri": old}]
     r = Runs(Settings.build(env), PriorLims(libs, runs_), gcs, B.FakeBatch())
     run = {"run_id": "wrk-000009", "workflow": "qc", "participant": "P105", "input_library_ids": [4]}
@@ -355,12 +374,15 @@ def test_a_qc_run_compares_with_the_earlier_libraries_that_passed():
     head = rows[0]
     got = [dict(zip(head, x)) for x in rows[1:]]
     assert [(g["Run_Name"], g["Normal"], g["Sequencing_Method"], g["Label"]) for g in got] == [
-        ("nd-wes-normal", "TRUE", "WES", "lib-000001, QC wrk-000006"), ("ad-wes-tumor", "FALSE", "WES", "lib-000002, QC wrk-000006")]
+        ("nd-wes-normal", "TRUE", "WES", "lib-000001, QC wrk-000006"), ("ad-wes-tumor", "FALSE", "WES", "lib-000002, QC wrk-000006"),
+        ("ar-gex-tumor", "FALSE", "scRNA-Seq", "lib-000007, QC wrk-000006")]
     assert got[0]["somalier_extract"].endswith("IGI__P105__nd-wes-normal.somalier_extract.gz")
     assert got[0]["pileup"].endswith(".identity.pileup") and got[1]["pileup"] == ""
+    # a single-cell library's cell barcodes, for quick-qc's VDJ check (identity.cell_barcodes)
+    assert [g["barcodes"] for g in got[:2]] == ["", ""] and got[2]["barcodes"].endswith("IGI__P105__ar-gex-tumor.barcodes.tsv.gz")
     assert {"Dataset", "Patient_Name", "Run_Name", "Sequencing_Method", "somalier_extract"} <= set(head)
     # the input itself is never an earlier library; a run with no earlier libraries gets no folder
-    assert r.write_prior_identity(dict(run, input_library_ids=[1, 2]), f"gs://{RES}/P105/qc/wrk-000010/") is None
+    assert r.write_prior_identity(dict(run, input_library_ids=[1, 2, 7]), f"gs://{RES}/P105/qc/wrk-000010/") is None
     assert r.write_prior_identity(dict(run, workflow="rna_quant"), f"gs://{RES}/P105/qc/wrk-000011/") is None
 
 

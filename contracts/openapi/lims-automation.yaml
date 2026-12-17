@@ -459,6 +459,50 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
 
+  /api/runs/{run_id}/summary:
+    parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/RunId'}
+    put:
+      operationId: putRunSummary
+      summary: Store a succeeded run's summary (build spec, Results).
+      description: |
+        The worker's summarizer for the run's workflow reads the run's result files and sends what a
+        person reads first. The LIMS replaces any earlier summary of the run and draws it on the Results
+        page and the run's page; it does not parse workflow files itself. Only a succeeded run takes a
+        summary (409 otherwise). Hints never gate anything.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RunSummary'}
+            example:
+              schema_version: 1
+              summarizer: immunonx/1
+              status: ok
+              headline:
+                - {label: Same person (Somalier), value: 1.0, hint: ok}
+                - {label: Neoantigen candidates, value: '120 Pass of 574'}
+              sections:
+                - title: HLA
+                  facts:
+                    - {label: Class I given to the run, value: 'HLA-A*01:01, HLA-A*26:01'}
+                  files:
+                    - {label: Consensus calls, uri: 'gs://example-results/P101/immunonx/wrk-000007/hla_typing/consensus_calls.txt'}
+              problems: []
+      responses:
+        '200':
+          description: Stored.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RunSummaryRef'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+
   /api/tasks:
     post:
       operationId: openTask
@@ -1106,6 +1150,120 @@ components:
         ended: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
         detail_code: {type: [string, 'null'], pattern: '^[a-z][a-z0-9_]{1,63}$'}
         progress: {oneOf: [{$ref: '#/components/schemas/RunProgress'}, {type: 'null'}]}
+        summary:
+          description: >-
+            The run's stored summary (PUT /api/runs/{run_id}/summary), or null. Absent from LIMS versions
+            before it: the worker then does not summarize.
+          oneOf: [{$ref: '#/components/schemas/RunSummaryRef'}, {type: 'null'}]
+
+    RunSummaryRef:
+      type: object
+      required: [summarizer, status, updated]
+      properties:
+        summarizer: {$ref: '#/components/schemas/SummarizerName'}
+        status: {enum: [ok, partial, failed]}
+        updated: {$ref: '#/components/schemas/Timestamp'}
+
+    SummarizerName:
+      description: The workflow's summarizer and its version; a new version summarizes runs again.
+      type: string
+      pattern: '^[a-z][a-z0-9_-]{0,39}/[0-9]{1,4}$'
+
+    RunSummary:
+      description: |
+        What a person reads first about a succeeded run. status is ok, partial (some expected files
+        could not be read; see problems) or failed (nothing could be summarized). Headline values are
+        shown on the Results list. A hint (ok, warn, fail) only helps reading; the summarizer documents
+        the threshold behind it.
+      type: object
+      additionalProperties: false
+      required: [schema_version, summarizer, status, headline, sections, problems]
+      properties:
+        schema_version: {const: 1}
+        summarizer: {$ref: '#/components/schemas/SummarizerName'}
+        status: {enum: [ok, partial, failed]}
+        headline:
+          type: array
+          maxItems: 8
+          items: {$ref: '#/components/schemas/SummaryFact'}
+        sections:
+          type: array
+          maxItems: 20
+          items: {$ref: '#/components/schemas/SummarySection'}
+        problems:
+          type: array
+          maxItems: 50
+          items: {type: string, maxLength: 300}
+
+    SummaryHint: {enum: [ok, warn, fail]}
+
+    SummaryValue:
+      oneOf: [{type: string, maxLength: 300}, {type: number}, {type: 'null'}]
+
+    SummaryFact:
+      type: object
+      additionalProperties: false
+      required: [label, value]
+      properties:
+        label: {type: string, minLength: 1, maxLength: 80}
+        value: {$ref: '#/components/schemas/SummaryValue'}
+        hint: {$ref: '#/components/schemas/SummaryHint'}
+        note: {type: string, maxLength: 300}
+
+    SummaryTable:
+      type: object
+      additionalProperties: false
+      required: [columns, rows, total]
+      properties:
+        caption: {type: string, maxLength: 300}
+        columns:
+          type: array
+          minItems: 1
+          maxItems: 16
+          items: {type: string, maxLength: 60}
+        rows:
+          description: At most 50 rows, each as long as columns.
+          type: array
+          maxItems: 50
+          items:
+            type: array
+            maxItems: 16
+            items: {$ref: '#/components/schemas/SummaryValue'}
+        row_hints:
+          description: Optional, one per row.
+          type: array
+          maxItems: 50
+          items: {oneOf: [{$ref: '#/components/schemas/SummaryHint'}, {type: 'null'}]}
+        total: {type: integer, minimum: 0, description: Rows in the full table.}
+
+    SummaryFile:
+      type: object
+      additionalProperties: false
+      required: [label, uri]
+      properties:
+        label: {type: string, minLength: 1, maxLength: 100}
+        uri: {$ref: '#/components/schemas/GcsUri'}
+        note: {type: string, maxLength: 300}
+
+    SummarySection:
+      type: object
+      additionalProperties: false
+      required: [title]
+      properties:
+        title: {type: string, minLength: 1, maxLength: 80}
+        note: {type: string, maxLength: 1000}
+        facts:
+          type: array
+          maxItems: 40
+          items: {$ref: '#/components/schemas/SummaryFact'}
+        tables:
+          type: array
+          maxItems: 6
+          items: {$ref: '#/components/schemas/SummaryTable'}
+        files:
+          type: array
+          maxItems: 40
+          items: {$ref: '#/components/schemas/SummaryFile'}
 
     RunProgress:
       description: The runner's last reported task count and message, and when the LIMS recorded it.

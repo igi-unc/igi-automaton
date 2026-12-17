@@ -12,7 +12,7 @@ SUCCEEDED, FAILED, GONE = "SUCCEEDED", "FAILED", "GONE"
 
 
 def job_id(run_id: str, attempt: int) -> str:
-    """igi-r-000184-1: lowercase, starts with a letter, at most 63 characters (Batch's rule)."""
+    """igi-wrk-000184-1: lowercase, starts with a letter, at most 63 characters (Batch's rule)."""
     jid = f"igi-{run_id}-{attempt}".lower()
     assert re.fullmatch(r"[a-z][a-z0-9-]{0,62}", jid), jid
     return jid

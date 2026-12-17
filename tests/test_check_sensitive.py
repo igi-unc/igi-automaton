@@ -36,7 +36,7 @@ def test_lone_unc_id_is_found():
 
 def test_real_looking_bucket_and_example_bucket():
     assert rules("gs://" + "lab-prod-data/x") == ["gcs-bucket"]
-    assert rules("gs://example-igi-data/deliveries/d-0042/a.fastq.gz") == []
+    assert rules("gs://example-igi-data/deliveries/dlv-000042/a.fastq.gz") == []
 
 
 def test_slack_values():

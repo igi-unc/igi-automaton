@@ -78,7 +78,7 @@ def world(lims):
     return w
 
 
-def files_of(w, did="d-0001"):
+def files_of(w, did="dlv-000001"):
     return {f["incoming_path"]: f for f in w.lims.delivery(did)["files"]}
 
 
@@ -96,11 +96,11 @@ def test_1_manifest_uploaded_last(world):
     assert out.state == "awaiting_association" and out.proposals == 1
     f = files_of(w)
     assert {x["state"] for x in f.values()} == {"promoted"} and len(f) == 4
-    assert f[f"{D}/reads/S1_R1.fastq.gz"]["data_uri"] == f"gs://{DATA}/deliveries/d-0001/reads/S1_R1.fastq.gz"
+    assert f[f"{D}/reads/S1_R1.fastq.gz"]["data_uri"] == f"gs://{DATA}/deliveries/dlv-000001/reads/S1_R1.fastq.gz"
     assert f[f"{D}/reads/S1_R1.fastq.gz"]["computed_md5"] == md5(R1) and f[f"{D}/report.pdf"]["is_reads"] is False
     assert f[f"{D}/md5sums.txt"]["state"] == "promoted"
     assert w.storage.names(INC) == []                                  # incoming emptied
-    assert w.storage.data(DATA, "deliveries/d-0001/reads/S1_R2.fastq.gz") == R2
+    assert w.storage.data(DATA, "deliveries/dlv-000001/reads/S1_R2.fastq.gz") == R2
 
 
 def test_2_manifest_uploaded_first(world):
@@ -139,10 +139,10 @@ def test_4_corrupted_file_then_reupload(world):
     f = files_of(w)[f"{D}/S1_R2.fastq.gz"]
     assert f["state"] == "mismatch" and f["vendor_md5"] == md5(R2) and f["computed_md5"] != md5(R2)
     assert [t["kind"] for t in w.lims.open_tasks()] == ["file_mismatch"]
-    assert w.storage.data(DATA, "deliveries/d-0001/S1_R2.fastq.gz") is None           # never promoted
+    assert w.storage.data(DATA, "deliveries/dlv-000001/S1_R2.fastq.gz") is None           # never promoted
     out = w.upload("S1_R2.fastq.gz", R2)                                               # the re-upload
     assert out.state == "awaiting_association"
-    assert w.storage.data(DATA, "deliveries/d-0001/S1_R2.fastq.gz") == R2
+    assert w.storage.data(DATA, "deliveries/dlv-000001/S1_R2.fastq.gz") == R2
 
 
 def test_5_no_manifest_then_closed_unverified(world):
@@ -153,10 +153,10 @@ def test_5_no_manifest_then_closed_unverified(world):
     out = w.ingest.poll()[0]
     assert out.state == "receiving" and len(out.tasks) == 1
     assert [t["kind"] for t in w.lims.open_tasks()] == ["delivery_no_manifest"]
-    w.lims.close_unverified("d-0001")                                   # a person closes it in the LIMS
+    w.lims.close_unverified("dlv-000001")                                   # a person closes it in the LIMS
     out = w.ingest.poll()[0]
     assert out.state == "awaiting_association" and len(out.promoted) == 2
-    d = w.lims.delivery("d-0001")
+    d = w.lims.delivery("dlv-000001")
     assert d["unverified"] is True
     f = files_of(w)[f"{D}/S1_R1.fastq.gz"]
     assert f["state"] == "promoted" and f["vendor_md5"] is None and f["computed_md5"] == md5(R1)   # hash recorded
@@ -209,7 +209,7 @@ def test_8_every_event_twice(world):
         w.ingest.on_object(INC, name)
         w.ingest.on_object(INC, name)
     w.ingest.poll()
-    assert w.lims.delivery("d-0001")["state"] == "awaiting_association"
+    assert w.lims.delivery("dlv-000001")["state"] == "awaiting_association"
     assert w.storage.count("copy") == 3 and w.storage.count("delete") == 3
     md5_reads = [c for c in w.storage.calls if c[0] == "md5" and c[2].endswith(".fastq.gz")]
     assert len(md5_reads) == 2                                          # each read file hashed once
@@ -231,7 +231,7 @@ def test_a_crash_after_copy_is_finished_on_the_next_pass(world):
     with pytest.raises(ConnectionError):
         w.ingest.on_object(INC, name)
     w.ingest.lims._send = lims_send
-    assert w.storage.data(DATA, "deliveries/d-0001/S1_R1.fastq.gz") == R1    # copied, LIMS not told
+    assert w.storage.data(DATA, "deliveries/dlv-000001/S1_R1.fastq.gz") == R1    # copied, LIMS not told
     out = w.ingest.poll()[0]
     assert out.state == "awaiting_association"
     assert w.storage.count("copy") == 3                                 # R1 twice (second finds the copy), manifest
@@ -254,7 +254,7 @@ def test_proposals_match_submitted_libraries(world):
         w.upload(rel, data)
     out = w.upload("md5sums.txt", md5sums(**named))
     assert out.state == "awaiting_association" and out.proposals == 3
-    props = w.lims.proposals_of("d-0001")
+    props = w.lims.proposals_of("dlv-000001")
     if w.lims.name == "fake":
         by_files = {tuple(sorted(p["files"])): p for p in props}
         assert by_files[(f"{D}/SQ00001_S1_L001_R1_001.fastq.gz", f"{D}/SQ00001_S1_L001_R2_001.fastq.gz")]["library_id"] == gex
@@ -356,7 +356,7 @@ def test_routes(world):
     client = create_app(ingest=w.ingest, runs=NoRuns()).test_client()
     w.storage.put(INC, f"{V}/{D}/S1_R1.fastq.gz", R1)
     r = client.post("/events/storage", json=push(INC, f"{V}/{D}/S1_R1.fastq.gz"))
-    assert r.status_code == 200 and r.get_json()["delivery"] == "d-0001"
+    assert r.status_code == 200 and r.get_json()["delivery"] == "dlv-000001"
     assert "S1_R1" not in r.get_data(as_text=True)                     # no file names in responses
     assert client.post("/events/storage", json=push(INC, f"{V}/{D}/S1_R1.fastq.gz", "OBJECT_DELETE")).status_code == 204
     assert client.post("/events/storage", json={"message": {}}).status_code == 400
@@ -555,7 +555,7 @@ def test_a_sample_sheet_added_later_maps_files_to_their_libraries(world):
         w.upload(rel, data)
     out = w.upload("md5sums.txt", md5sums(**named))
     assert out.state == "awaiting_association" and out.proposals == 2
-    assert {p.get("library_id") for p in w.lims.proposals_of("d-0001")}.isdisjoint({gex, tcr})   # one tube, two ILM libraries
+    assert {p.get("library_id") for p in w.lims.proposals_of("dlv-000001")}.isdisjoint({gex, tcr})   # one tube, two ILM libraries
     sheet = (f"file\toutput_id\tlims_number\tlibrary_type\n"
              f"{tube}/GEX_R?.fastq.gz\tSQ00001\t{tube}\tar-gex-tumor\n"
              f"{tube}/TCR_R1.fastq.gz\tSQ00002\t\t\n{tube}/TCR_R2.fastq.gz\tSQ00002\t\t\n").encode()
@@ -563,7 +563,7 @@ def test_a_sample_sheet_added_later_maps_files_to_their_libraries(world):
     assert out.state == "receiving"                                      # not checksummed yet: waits
     out = w.upload("sample_sheet.tsv.md5", f"{md5(sheet)}  sample_sheet.tsv\n".encode())
     assert out.state == "awaiting_association" and out.proposals == 2
-    props = w.lims.proposals_of("d-0001")
+    props = w.lims.proposals_of("dlv-000001")
     files = {p["library_id"]: sorted(p["files"]) for p in props}
     assert files[gex] == [f"{D}/{tube}/GEX_R1.fastq.gz", f"{D}/{tube}/GEX_R2.fastq.gz"]
     assert files[tcr] == [f"{D}/{tube}/TCR_R1.fastq.gz", f"{D}/{tube}/TCR_R2.fastq.gz"]

@@ -71,7 +71,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Delivery'}
               example:
-                delivery_id: d-0042
+                delivery_id: dlv-000042
                 vendor: VND-A
                 folder: delivery-0001
                 state: receiving
@@ -182,7 +182,7 @@ paths:
                   computed_md5: 0123456789abcdef0123456789abcdef
                   vendor_md5: 0123456789abcdef0123456789abcdef
                   state: promoted
-                  data_uri: gs://example-igi-data/deliveries/d-0042/delivery-0001/lib1_R1.fastq.gz
+                  data_uri: gs://example-igi-data/deliveries/dlv-000042/delivery-0001/lib1_R1.fastq.gz
                   is_reads: true
                   manifest_path: delivery-0001/md5sums.txt
       responses:
@@ -317,7 +317,7 @@ paths:
         content:
           application/json:
             schema: {$ref: '#/components/schemas/LibraryPatch'}
-            example: {state: qc_running, run_id: r-000183}
+            example: {state: qc_running, run_id: wrk-000183}
       responses:
         '200':
           description: Updated (or already in that state).
@@ -464,8 +464,8 @@ paths:
             schema: {$ref: '#/components/schemas/TaskCreate'}
             example:
               kind: delivery_incomplete
-              subject: {type: delivery, id: d-0042}
-              dedupe_key: delivery_incomplete:d-0042
+              subject: {type: delivery, id: dlv-000042}
+              dedupe_key: delivery_incomplete:dlv-000042
               assignee_roles: [subscribers_deliveries]
       responses:
         '200':
@@ -545,8 +545,8 @@ paths:
             schema: {$ref: '#/components/schemas/NotificationClaim'}
             example:
               template: delivery_ready
-              dedupe_key: delivery_ready:d-0042
-              fields: {delivery_id: d-0042, vendor: VND-A, libraries: 14}
+              dedupe_key: delivery_ready:dlv-000042
+              fields: {delivery_id: dlv-000042, vendor: VND-A, libraries: 14}
       responses:
         '200':
           description: Already claimed. Do not post again unless state is failed.
@@ -559,15 +559,15 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Notification'}
               example:
-                notification_id: n-000031
+                notification_id: png-000031
                 template: delivery_ready
-                dedupe_key: delivery_ready:d-0042
+                dedupe_key: delivery_ready:dlv-000042
                 state: claimed
                 mentions: [U0EXAMPLE1]
-                thread_key: delivery:d-0042
+                thread_key: delivery:dlv-000042
                 thread_ts: null
                 slack_ts: null
-                link: https://lims.example.org/deliveries/d-0042
+                link: https://lims.example.org/deliveries/dlv-000042
         '400': {$ref: '#/components/responses/Invalid'}
         '401': {$ref: '#/components/responses/Unauthorized'}
 
@@ -680,11 +680,11 @@ components:
     OutputId: {type: string, pattern: '^(SQ|MS)[0-9]{5}$'}
     AssayTag: {type: string, pattern: '^[TN]-[A-Z0-9]{3,6}-[A-Z]{3,4}$'}
     LibraryId: {type: integer, minimum: 1}
-    DeliveryId: {type: string, pattern: '^d-[0-9]{4,}$'}
-    RunId: {type: string, pattern: '^r-[0-9]{6,}$'}
-    TaskId: {type: string, pattern: '^t-[0-9]{6,}$'}
-    BypassId: {type: string, pattern: '^b-[0-9]{6,}$'}
-    NotificationId: {type: string, pattern: '^n-[0-9]{6,}$'}
+    DeliveryId: {type: string, pattern: '^dlv-[0-9]{6,}$'}
+    RunId: {type: string, pattern: '^wrk-[0-9]{6,}$'}
+    TaskId: {type: string, pattern: '^tsk-[0-9]{6,}$'}
+    BypassId: {type: string, pattern: '^byp-[0-9]{6,}$'}
+    NotificationId: {type: string, pattern: '^png-[0-9]{6,}$'}
     VendorCode: {type: string, pattern: '^[A-Z][A-Z0-9-]{1,15}$'}
     WorkflowName: {type: string, pattern: '^[a-z][a-z0-9_-]{1,31}$'}
     WorkflowVersion: {type: string, pattern: '^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$'}

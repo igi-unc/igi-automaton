@@ -36,7 +36,7 @@ class FakeLims:
             for d in self.deliveries.values():
                 if d["vendor"] == body["vendor"] and d["folder"] == body["folder"]:
                     return 200, self._dict(d)
-            did = f"d-{len(self.deliveries) + 1:04d}"
+            did = f"dlv-{len(self.deliveries) + 1:06d}"
             self.deliveries[did] = {"delivery_id": did, "vendor": body["vendor"], "folder": body["folder"],
                                     "state": "receiving", "unverified": False, "first_seen": self._now(),
                                     "last_upload_at": None, "completed_at": None}
@@ -89,7 +89,7 @@ class FakeLims:
             t = self.tasks.get(body["dedupe_key"])
             if t:
                 return 200, t
-            t = {"task_id": f"t-{len(self.tasks) + 1:06d}", "state": "open", "owner": None, "snoozed_until": None, **body}
+            t = {"task_id": f"tsk-{len(self.tasks) + 1:06d}", "state": "open", "owner": None, "snoozed_until": None, **body}
             self.tasks[body["dedupe_key"]] = t
             return 201, t
         raise AssertionError(f"FakeLims has no {method} {path}")

@@ -126,7 +126,7 @@ def ambiguous_inputs(gcs, spec: dict, roots: dict[str, str]) -> list[str]:
         prefix = raft_manifest.file_prefix([raft_manifest.staged_name(lib, u) for u in own])
         others = [u for u in reads if u.rsplit("/", 1)[-1].startswith(prefix) and u not in own]
         if others:
-            out.append(f"L{lib['library_id']}: {len(others)} other file(s)")
+            out.append(f"{raft_manifest.lib_name(lib)}: {len(others)} other file(s)")
     return out
 
 
@@ -484,7 +484,7 @@ def cached_session(gcs, cache_uri: str) -> str | None:
     return max(counts, key=lambda k: (counts[k], k)) if counts else None
 
 
-def resume_args(gcs, session_uri: str, run_id: str = "r-000000", clock=time.time) -> list[str]:
+def resume_args(gcs, session_uri: str, run_id: str = "wrk-000000", clock=time.time) -> list[str]:
     """RAFT's own -resume needs .nextflow/history in the project folder, which a fresh VM lacks, and restoring it
     there makes RAFT refuse to set the project up ('existing project'). So name the session instead:
     -resume <id> with NXF_IGNORE_RESUME_HISTORY=true, which Nextflow allows for a cloud cache."""
@@ -508,7 +508,7 @@ def run(spec_uri: str, gcs=None, env: dict | None = None, popen=subprocess.Popen
         return 2
     errors = list(contracts.validator("run_spec").iter_errors(spec))
     run_dir = spec_uri.rsplit("/", 1)[0]
-    status = Status(gcs, join(run_dir, "status.json"), spec.get("run_id", "r-000000"))
+    status = Status(gcs, join(run_dir, "status.json"), spec.get("run_id", "wrk-000000"))
     if errors:
         status.set("failed", code="spec_invalid", message=f"{len(errors)} problem(s) in the run spec")
         return 2

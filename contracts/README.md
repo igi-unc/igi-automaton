@@ -31,8 +31,10 @@ the producer and the consumer move together.
 
 - **No sample IDs.** Tubes are named by six-digit LIMS number. No contract field can carry a sample
   ID, and the Slack templates accept typed fields only.
-- **Opaque ids.** `d-0042` delivery, `r-000184` run, `t-000017` task, `b-000007` bypass,
-  `n-000031` notification; libraries are integers.
+- **Opaque ids.** `dlv-000042` delivery, `wrk-000184` workflow run, `tsk-000017` task, `byp-000007` bypass,
+  `png-000031` ping (notification), `lib-000014` library (its data: output ID `SQ00014`). The API keeps
+  numeric `library_id`s and the field names `run_id`, `delivery_id`, ...; IDs before 2026-12-16 used
+  `d-0042`, `r-`, `t-`, `b-`, `n-`, which the LIMS still resolves.
 - **Idempotency key.** SHA-256 of canonical JSON
   `{"library_ids": [sorted ints], "params": {...}, "version": "...", "workflow": "..."}` with
   sorted keys, no whitespace, UTF-8 (`igi_automaton.contracts.idempotency_key`; test vector in

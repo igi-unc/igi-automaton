@@ -49,3 +49,11 @@ def test_two_libraries_of_one_type_get_distinct_run_names():
     libs = [{"library_id": 7, "library_type": "ar-rna-tumor"}, {"library_id": 9, "library_type": "ar-rna-tumor"},
             {"library_id": 3, "library_type": "ad-wes-tumor"}]
     assert rm.run_names(libs) == {7: "ar-rna-tumor-l7", 9: "ar-rna-tumor-l9", 3: "ad-wes-tumor"}
+
+
+def test_a_topup_shares_its_librarys_run_name():
+    libs = [{"library_id": 7, "library_type": "ar-rna-tumor"}, {"library_id": 12, "library_type": "ar-rna-tumor", "topup_of": 7},
+            {"library_id": 3, "library_type": "ad-wes-tumor"}]
+    assert rm.run_names(libs) == {7: "ar-rna-tumor", 12: "ar-rna-tumor", 3: "ad-wes-tumor"}
+    libs.append({"library_id": 9, "library_type": "ar-rna-tumor"})
+    assert rm.run_names(libs) == {7: "ar-rna-tumor-l7", 12: "ar-rna-tumor-l7", 3: "ad-wes-tumor", 9: "ar-rna-tumor-l9"}

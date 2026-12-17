@@ -331,7 +331,8 @@ class Ingest:
         open_libs = [lib for lib in self.lims.libraries(["submitted", "proposed"])
                      if lib["state"] == "submitted" or lib["delivery_id"] == did]
         sheet = self._sheet(detail, [f["incoming_path"] for f in reads])
-        proposals = propose(reads, open_libs, {t["code"]: t for t in contracts.library_types()}, sheet)
+        with_data = self.lims.libraries(list(HAS_DATA))
+        proposals = propose(reads, open_libs, {t["code"]: t for t in contracts.library_types()}, sheet, with_data)
         self.lims.put_proposals(did, proposals)
         return len(proposals)
 
@@ -389,11 +390,18 @@ def stem(path: str) -> str:
     return posixpath.join(posixpath.dirname(path), s)
 
 
-def propose(reads: list[dict], open_libs: list[dict], types: dict[str, dict], sheet: dict | None = None) -> list[dict]:
+HAS_DATA = ("confirmed", "qc_running", "eligible", "blocked")
+
+
+def propose(reads: list[dict], open_libs: list[dict], types: dict[str, dict], sheet: dict | None = None,
+            with_data: list[dict] | None = None) -> list[dict]:
     """Group reads files into libraries and match each group to a submitted library when the evidence
     is exact: an output ID in the path or given by a sample sheet, or a LIMS number with exactly one
-    submitted library of a compatible platform. Unsure fields stay null for the person confirming."""
+    submitted library of a compatible platform. An output ID whose data already arrived means the facility
+    sequenced that library again: the group is proposed as a top-up of it (the LIMS issues a new output ID).
+    Unsure fields stay null for the person confirming."""
     sheet = sheet or {}
+    delivered = {lib["output_id"]: lib for lib in with_data or [] if lib.get("output_id")}
     groups: dict[str, list[str]] = {}
     from_sheet: dict[str, list] = {}
     for f in sorted(reads, key=lambda f: f["incoming_path"]):
@@ -432,6 +440,8 @@ def propose(reads: list[dict], open_libs: list[dict], types: dict[str, dict], sh
             if lib and lib["library_id"] not in taken:
                 prop["library_id"] = lib["library_id"]
                 taken.add(lib["library_id"])
+            elif lib is None and oid in delivered:
+                prop["topup_of"] = delivered[oid].get("topup_of") or delivered[oid]["library_id"]
             else:
                 prop["output_id"] = oid           # a new library carrying an output ID the LIMS does not know
             out.append(prop)

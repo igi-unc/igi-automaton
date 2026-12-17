@@ -251,3 +251,17 @@ def test_the_worker_starts_a_cromwell_head_job():
     assert (job.cpu_milli, job.memory_mib, job.env["IGI_CROMWELL_HEAP_GB"]) == (3500, 14336, "12")
     assert job.env["IGI_BATCH_ZONES"] == "us-east1-b us-east1-c us-east1-d"
     assert "IGI_CLOUD_SDK_IMAGE" not in job.env                               # not set in this environment
+
+
+def test_a_topup_is_another_read_group_of_the_same_sample():
+    top = dict(lib(12, "ad-wes-tumor", "SQ00012", "tumor_wes_topup"), topup_of=1)
+    s = spec(libraries=spec()["libraries"] + [top])
+    contracts.validate("run_spec", s)
+    inp = C.inputs(s, TEMPLATE, f"gs://{REFS}/immunonx/")
+    t = inp["immuno.tumor_sequence"]
+    assert [x["readgroup"].split("\t")[1] for x in t] == ["ID:P105-tumor-dna-SQ00001", "ID:P105-tumor-dna-SQ00012"]
+    assert {x["readgroup"].split("\t")[4] for x in t} == {"LB:lib-000001"}        # one library, one sample
+    assert {x["readgroup"].split("\t")[3] for x in t} == {"SM:P105-tumor-dna"}
+    other = dict(lib(12, "ad-wes-tumor", "SQ00012", "tumor_wes_topup"))            # not a top-up: another library
+    with pytest.raises(ValueError, match="more than one tumor dna"):
+        C.inputs(spec(libraries=spec()["libraries"] + [other]), TEMPLATE, "gs://r/")

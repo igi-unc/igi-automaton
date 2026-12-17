@@ -66,16 +66,22 @@ R2 = re.compile(r"(^|[._-])R2([._-]|$)")
 ROLES = {"tumor_dna": ("ad-",), "normal_dna": ("nd-",), "tumor_rna": ("ar-",)}
 
 
-def roles(spec: dict) -> dict[str, dict]:
-    """{tumor_dna, normal_dna, tumor_rna: library}: exactly one library of each (the worker's launch rule)."""
-    out: dict[str, dict] = {}
+def root(lib: dict) -> int:
+    """The library a row of sequencing data belongs to: a top-up's first data, else itself."""
+    return lib.get("topup_of") or lib["library_id"]
+
+
+def roles(spec: dict) -> dict[str, list[dict]]:
+    """{tumor_dna, normal_dna, tumor_rna: [sequencing data]}: exactly one library of each (the worker's launch rule),
+    with all of its data (a top-up is one more read group of the same sample)."""
+    out: dict[str, list[dict]] = {}
     for lib in spec["libraries"]:
         for role, prefixes in ROLES.items():
             if lib["library_type"].startswith(prefixes):
-                if role in out:
-                    raise ValueError(f"more than one {role.replace('_', ' ')} library ({lib_name(out[role])}, "
+                if role in out and root(out[role][0]) != root(lib):
+                    raise ValueError(f"more than one {role.replace('_', ' ')} library ({lib_name(out[role][0])}, "
                                      f"{lib_name(lib)})")
-                out[role] = lib
+                out.setdefault(role, []).append(lib)
     missing = [r.replace("_", " ") for r in ROLES if r not in out]
     if missing:
         raise ValueError("no " + " or ".join(missing) + " library")
@@ -116,14 +122,15 @@ def inputs(spec: dict, template: dict, refs_uri: str, workflow: str = "immuno") 
     keys = {"tumor_dna": ("tumor_sequence", "tumor_sample_name"), "normal_dna": ("normal_sequence", "normal_sample_name"),
             "tumor_rna": ("rna_sequence", "sample_name")}
     for role, (seq_key, name_key) in keys.items():
-        lib = libs[role]
         sample = f"{part}-{role.replace('_', '-')}"
         old = (template.get(k(seq_key)) or [{}])[0].get("readgroup", "@RG")
         prefix = "@RG\t" if old.startswith("@RG") else ""        # the template's form: RNA's read group has no @RG
-        lb = f"lib-{int(lib['library_id']):06d}"               # the library; PU its sequencing data (output ID)
-        rg = (f"{prefix}ID:{sample}-{lib_name(lib)}\tPU:{lib_name(lib)}\t"
-              f"SM:{sample}\tLB:{lb}\tPL:Illumina\tCN:IGI")
-        out[k(seq_key)] = [{"sequence": sequence(lib), "readgroup": rg}]
+        out[k(seq_key)] = []
+        for lib in libs[role]:                                  # one read group per sequencing data
+            lb = f"lib-{int(root(lib)):06d}"                    # the library; PU its sequencing data (output ID)
+            rg = (f"{prefix}ID:{sample}-{lib_name(lib)}\tPU:{lib_name(lib)}\t"
+                  f"SM:{sample}\tLB:{lb}\tPL:Illumina\tCN:IGI")
+            out[k(seq_key)].append({"sequence": sequence(lib), "readgroup": rg})
         out[k(name_key)] = sample
     for key in ("clinical_mhc_classI_alleles", "clinical_mhc_classII_alleles"):
         out.pop(k(key), None)
@@ -491,7 +498,8 @@ def _run(spec, wf, env, gcs, status, run_dir, popen, work: Path) -> int:
                        tasks_completed=c["tasks_completed"], tasks_cached=c["tasks_cached"])
             return 1
         status.set("running", phase="summarizing", message="copying results")
-        names = {f"{spec['participant']}-{r.replace('_', '-')}": lib["library_id"] for r, lib in roles(spec).items()}
+        # a sample's outputs belong to its library: with a top-up, the library's first data
+        names = {f"{spec['participant']}-{r.replace('_', '-')}": root(libs[0]) for r, libs in roles(spec).items()}
         files = publish(gcs, spec, meta.get("outputs") or {}, names)
         if not files:
             status.set("failed", code="no_outputs", message="the workflow finished but published no files")

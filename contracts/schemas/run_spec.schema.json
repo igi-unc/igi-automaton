@@ -32,6 +32,7 @@
           "lims_number": {"$ref": "urn:igi-automaton:contracts:common#/$defs/lims_number"},
           "library_type": {"$ref": "urn:igi-automaton:contracts:common#/$defs/library_type"},
           "output_id": {"$ref": "urn:igi-automaton:contracts:common#/$defs/output_id"},
+          "topup_of": {"description": "This sequencing data is a top-up of that library (its first data): the runner treats both as one sample, one read group each. Absent for QC, which judges each sequencing data on its own.", "$ref": "urn:igi-automaton:contracts:common#/$defs/library_id"},
           "files": {
             "type": "array",
             "minItems": 1,

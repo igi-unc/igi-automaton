@@ -172,5 +172,5 @@ def failed(name: str, why: str) -> dict:
 
 def summarizers() -> dict[str, tuple[str, Callable]]:
     """workflow name -> (summarizer name with version, function)."""
-    from . import immunonx
-    return {"immunonx": (immunonx.NAME, immunonx.summarize)}
+    from . import immunonx, qc
+    return {"immunonx": (immunonx.NAME, immunonx.summarize), "qc": (qc.NAME, qc.summarize)}

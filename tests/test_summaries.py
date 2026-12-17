@@ -304,3 +304,72 @@ def test_the_lims_stores_and_reports_a_summary():
         assert w("PUT", f"/runs/{rid}/summary", dict(body, headline=[{"label": "x"}]))[0] == 400
     finally:
         lims.close()
+
+
+# ---------------------------------------------------------------- QC
+QCS = ["Dataset", "Patient_Name", "Run_Name", "Sequencing_Method", "Platform", "Read_Type", "Sample_Type", "qc_status",
+       "inferred_sex", "input_reads", "read_len_median", "projected_depth", "frac_human", "contamination",
+       "tenx_chemistry"]
+QCC = ["Dataset", "Patient_Name", "Run_Name", "check", "status", "observed", "expected", "detail"]
+QCR = ["sample_a", "sample_b", "patient_a", "patient_b", "same_patient_claimed", "relatedness", "ibs0", "ibs2",
+       "shared_sites", "threshold", "verdict", "earlier_sample"]
+
+
+def qc_outputs() -> dict[str, bytes]:
+    rep = "qc/qc_report/"
+    return {
+        rep + "qc_samples.tsv": tsv(QCS, [
+            ["IGI", "P101", "ad-wes-tumor", "WES", "Illumina", "short-read", "tumor", "PASS", "male", "1000", "150",
+             "120.4", "0.9999", "0.0003", ""],
+            ["IGI", "P101", "nd-wes-normal", "WES", "Illumina", "short-read", "normal", "FAIL", "male", "900", "150",
+             "8.2", "0.9999", "0.0", ""],
+            ["IGI", "P101", "ar-tcr-tumor", "scTCR-Seq", "Illumina", "short-read", "tumor", "WARN", "unknown", "500",
+             "90", "", "0.99", "", "5' v1/v2"]]),
+        rep + "qc_checks.tsv": tsv(QCC, [
+            ["IGI", "P101", "ad-wes-tumor", "reads.depth", "PASS", "1,000 reads", ">= 500", ""],
+            ["IGI", "P101", "ad-wes-tumor", "identity.patient", "PASS", "matches 2/2 other P101 samples", "", ""],
+            ["IGI", "P101", "nd-wes-normal", "reads.coverage", "FAIL", "8.2x", ">= 20x", "too shallow"],
+            ["IGI", "P101", "nd-wes-normal", "identity.patient", "PASS", "matches 2/2 other P101 samples", "", ""],
+            ["IGI", "P101", "ar-tcr-tumor", "identity.patient", "WARN", "9 informative sites", ">= 500",
+             "too few genotyped sites to confirm identity"],
+            ["IGI", "P101", "ar-tcr-tumor", "info.strandedness", "NA", "0.0% of spliced reads sense", "", "informational"],
+            ["IGI", "P101", "ad-wes-tumor", "reads.duplication", "NA", "", "", ""]]),
+        rep + "qc_relatedness.tsv": tsv(QCR, [
+            ["IGI__P101__ad-wes-tumor", "IGI__P101__nd-wes-normal", "P101", "P101", "True", "0.98", "0", "900", "910",
+             "0.6", "MATCH", ""],
+            ["IGI__P101__ad-wes-tumor", "IGI__P101__ar-tcr-tumor", "P101", "P101", "True", "-2.0", "0", "5", "7", "0.6",
+             "INSUFFICIENT", ""]]),
+        rep + "qc_report.html": b"<html></html>",
+    }
+
+
+def test_qc_summary_gathers_quick_qc_verdicts():
+    from igi_automaton.summaries import qc
+    s = qc.summarize({}, files_of(qc_outputs(), "gs://example-results/P101/qc/wrk-000003/"))
+    validate_summary(s)
+    assert s["summarizer"] == "qc/1" and s["status"] == "ok", s["problems"]
+    head = {h["label"]: h for h in s["headline"]}
+    assert head["QC verdicts"]["value"] == "PASS 1, WARN 1, FAIL 1" and head["QC verdicts"]["hint"] == "fail"
+    assert head["Same person"]["value"] == "2 of 3 confirmed" and head["Same person"]["hint"] == "warn"
+    assert head["Sex from DNA"]["value"] == "male" and head["Contamination (highest)"]["value"] == "0.03%"
+    sec = by_title(s)
+    libs = sec["Libraries"]["tables"][0]
+    assert libs["row_hints"] == ["ok", "fail", "warn"]
+    assert libs["rows"][1][:4] == ["nd-wes-normal", "Illumina short-read", "FAIL", "reads.coverage"]
+    assert "10x chemistry" in libs["columns"]
+    bad = sec["Checks that did not pass"]["tables"][0]["rows"]
+    assert [r[:3] for r in bad] == [["nd-wes-normal", "reads.coverage", "FAIL"],
+                                    ["ar-tcr-tumor", "identity.patient", "WARN"]]
+    pairs = sec["Same person"]["tables"][1]
+    assert pairs["rows"] == [["ad-wes-tumor", "ar-tcr-tumor", -2.0, 7, "INSUFFICIENT", "yes"]]
+    assert pairs["row_hints"] == ["warn"] and "1 of 2 comparisons" in pairs["caption"]
+    assert [r[1] for r in sec["Informational"]["tables"][0]["rows"]] == ["info.strandedness"]
+    assert [f["label"] for f in sec["Files"]["files"]][0] == "QC report (HTML)"
+
+
+def test_a_qc_run_without_its_report_says_so():
+    from igi_automaton.summaries import qc
+    s = qc.summarize({}, files_of({}, "gs://example-results/P101/qc/wrk-000003/"))
+    validate_summary(s)
+    assert s["status"] == "partial" and "QC verdicts per library: not among the run's files" in s["problems"]
+    assert summaries.summarizers()["qc"][0] == "qc/1"

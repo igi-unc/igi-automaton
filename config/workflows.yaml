@@ -13,7 +13,7 @@ gate:
   qc_pass_statuses: [pass]                 # open decision 3: warn does not clear the gate
   identity_check: identity.same_person
   identity_pass_statuses: [PASS]
-  identity_unassessable_types: [ar-tcr-tumor]   # open decision 6: WP7 confirms which types Somalier cannot assess
+  identity_unassessable_types: [ar-tcr-tumor]   # open decision 6: WP7 confirms which types Somalier cannot assess; a library quick-qc judged by its cells (identity.cell_barcodes) keeps its verdict
 
 workflows:
   qc:

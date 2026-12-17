@@ -28,13 +28,18 @@ def _rows(text: str | None) -> list[dict]:
 
 
 IDENTITY_PREFIX = "identity."
+CELL_BARCODES = "identity.cell_barcodes"   # quick-qc: a VDJ library's cells against the single-cell RNA library's
 _RANK = {"FAIL": 3, "WARN": 2, "PASS": 1, "NA": 0}
 
 
 def not_assessable(result: dict, library_type: str) -> dict:
     """A library type the identity checks cannot assess (gate.identity_unassessable_types: a TCR library covers
     too few somalier sites): its identity.* verdicts become NA, the original kept in the reason, and its QC status
-    is the worst of the other checks, as quick-qc computes it. Returns the result, changed in place."""
+    is the worst of the other checks, as quick-qc computes it. Unless quick-qc did assess it another way: a VDJ
+    library whose cells it compared with the participant's single-cell RNA library (identity.cell_barcodes, not
+    NA) keeps its identity verdicts. Returns the result, changed in place."""
+    if any(c["check"] == CELL_BARCODES and c["status"] != "NA" for c in result["checks"]):
+        return result
     changed = []
     for c in result["checks"]:
         if c["check"].startswith(IDENTITY_PREFIX) and c["status"] in ("WARN", "FAIL"):

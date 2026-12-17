@@ -87,16 +87,18 @@ def _describe(participant: str, run_name: str, t: dict) -> dict:
 
 
 PRIOR_COLUMNS = ["Dataset", "Patient_Name", "Run_Name", "Sequencing_Method", "Normal", "Sample_Type", "Platform",
-                 "Read_Type", "somalier_extract", "pileup", "Label"]
+                 "Read_Type", "somalier_extract", "pileup", "barcodes", "Label"]
 
 
 def prior_samples(participant: str, priors: list[dict], types: dict[str, dict] | None = None) -> str:
     """quick-qc's prior_samples.tsv: one row per earlier library, {library_type, run_name (its Run_Name in the run
-    that QC'd it, which names its identity files), somalier_extract, pileup (or None), label}."""
+    that QC'd it, which names its identity files), somalier_extract, pileup (or None), barcodes (a short-read 10x
+    library's cell-barcode counts, or None), label}."""
     types = types or {t["code"]: t for t in contracts.library_types()}
     rows = ["\t".join(PRIOR_COLUMNS)]
     for p in priors:
         row = {**_describe(participant, p["run_name"], types[p["library_type"]]),
-               "somalier_extract": p["somalier_extract"], "pileup": p.get("pileup") or "", "Label": p.get("label") or ""}
+               "somalier_extract": p["somalier_extract"], "pileup": p.get("pileup") or "",
+               "barcodes": p.get("barcodes") or "", "Label": p.get("label") or ""}
         rows.append("\t".join(row[c] for c in PRIOR_COLUMNS))
     return "\n".join(rows) + "\n"

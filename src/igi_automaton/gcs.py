@@ -60,6 +60,16 @@ class Gcs:
     def write_json(self, uri: str, data: Any) -> None:
         self.write_text(uri, json.dumps(data, indent=1, sort_keys=True) + "\n", "application/json")
 
+    def read_bytes(self, uri: str) -> bytes | None:
+        from google.api_core.exceptions import NotFound
+        try:
+            return self._blob(uri).download_as_bytes()
+        except NotFound:
+            return None
+
+    def write_bytes(self, uri: str, data: bytes, content_type: str = "application/octet-stream") -> None:
+        self._blob(uri).upload_from_string(data, content_type=content_type)
+
     def list(self, prefix: str) -> list[Obj]:
         b, n = split(prefix)
         out = []
@@ -112,6 +122,13 @@ class FakeGcs:
     def read_json(self, uri):
         t = self.read_text(uri)
         return None if t is None else json.loads(t)
+
+    def read_bytes(self, uri):
+        return self.objects.get(uri)
+
+    def write_bytes(self, uri, data, content_type="application/octet-stream"):
+        split(uri)
+        self.objects[uri] = bytes(data)
 
     def write_json(self, uri, data):
         self.write_text(uri, json.dumps(data, indent=1, sort_keys=True) + "\n")

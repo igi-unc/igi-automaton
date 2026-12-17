@@ -50,6 +50,26 @@ workflows:
     quiet_minutes: 0
     auto: false
 
+  # ImmunoNX (Griffith lab; analysis-wdls immuno.wdl, WDL on Cromwell): the phase 2 placeholder for LENS.
+  # Tumor and normal exomes and tumor RNA; started by a person from the LIMS. version is the analysis-wdls
+  # release the runner image carries.
+  immunonx:
+    runner: cromwell
+    wdl: definitions/immuno.wdl
+    inputs_template: example_data/immuno_gcp.yml
+    refs: immunonx
+    head_machine_type: e2-standard-4
+    run_hours: 120
+    version: 1.6.0
+    trigger: rule
+    requires:
+      - any_of: [ad-wes-tumor]
+      - any_of: [nd-wes-normal]
+      - any_of: [ar-rna-tumor]
+    include: required_only
+    quiet_minutes: 0
+    auto: false
+
 limits:
   max_concurrent_runs: 5
   workflows_bucket_retention_days: 90      # open decision 2

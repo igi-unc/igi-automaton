@@ -46,7 +46,7 @@
         "runner": {"$ref": "urn:igi-automaton:contracts:common#/$defs/runner_name"},
         "raft_workflow": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{1,63}$"},
         "raft_input": {"description": "RAFT -i: the input data the workflow starts from, e.g. multi or fastqs.", "type": "string", "pattern": "^[a-z][a-z0-9_-]{1,31}$"},
-        "prior_identity_param": {"description": "The workflow parameter that takes the run spec's prior_identity folder (QC workflows). Unset: earlier libraries are not passed.", "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_$]{0,127}$"}, "raft_workflow_profile": {"description": "RAFT --workflow-profile. Default standard.", "type": "string", "pattern": "^[a-z][a-z0-9_-]{1,31}$"},
+        "prior_identity_param": {"description": "The workflow parameter that takes the run spec's prior_identity folder (QC workflows). Unset: earlier libraries are not passed.", "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_$]{0,127}$"}, "wdl": {"description": "Cromwell runner: the workflow's WDL file, relative to its source tree in the runner image.", "type": "string", "pattern": "^[A-Za-z0-9_./-]{1,200}\\.wdl$"}, "inputs_template": {"description": "Cromwell runner: the inputs file (YAML or JSON, relative to the source tree) a run starts from; the runner fills in the reads, sample names and HLA alleles.", "type": "string", "pattern": "^[A-Za-z0-9_./-]{1,200}\\.(ya?ml|json)$"}, "refs": {"description": "The folder of the refs bucket the runner reads references from. Default: the runner's name.", "type": "string", "pattern": "^[a-z][a-z0-9_-]{1,63}$"}, "run_hours": {"description": "Wall-clock limit for this workflow's engine, in hours (the head job gets two more). Default: the runner's own (RAFT 48, Cromwell 96).", "type": "integer", "minimum": 1, "maximum": 330}, "head_machine_type": {"description": "Machine type of this workflow's Batch head job, overriding the environment's batch.head_machine_type.", "type": "string", "pattern": "^[a-z0-9-]{3,63}$"}, "raft_workflow_profile": {"description": "RAFT --workflow-profile. Default standard.", "type": "string", "pattern": "^[a-z][a-z0-9_-]{1,31}$"},
         "version": {"$ref": "urn:igi-automaton:contracts:common#/$defs/workflow_version"},
         "trigger": {"enum": ["on_confirmation", "rule"]},
         "requires": {
@@ -71,7 +71,7 @@
         "params": {"type": "object"}
       },
       "allOf": [
-        {"if": {"properties": {"runner": {"const": "raft"}}}, "then": {"required": ["raft_workflow"]}},
+        {"if": {"properties": {"runner": {"const": "raft"}}}, "then": {"required": ["raft_workflow"]}}, {"if": {"properties": {"runner": {"const": "cromwell"}}}, "then": {"required": ["wdl", "inputs_template"]}},
         {"if": {"properties": {"trigger": {"const": "rule"}}}, "then": {"required": ["requires", "quiet_minutes", "include"]}}
       ]
     },

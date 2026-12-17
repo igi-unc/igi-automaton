@@ -78,7 +78,8 @@ def create_app(settings: Settings | None = None, ingest: Ingest | None = None, r
     def batch_event():
         # A wake-up only: the state is read from the Batch API, never from the message (contracts/README.md).
         out = get_runs().tick()
-        return jsonify({"progressed": out.progressed, "succeeded": out.succeeded, "failed": out.failed}), 200
+        return jsonify({"progressed": out.progressed, "succeeded": out.succeeded, "failed": out.failed,
+                        "summarized": out.summarized}), 200
 
     @app.post("/tick")
     def tick():

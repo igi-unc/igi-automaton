@@ -123,6 +123,9 @@ class Lims:
     def update_run(self, run_id: str, body: dict) -> dict:
         return self._call("PATCH", f"/runs/{run_id}", body, what=f"update run {run_id}")
 
+    def put_summary(self, run_id: str, body: dict) -> dict:
+        return self._call("PUT", f"/runs/{run_id}/summary", body, what=f"summary of run {run_id}")
+
     def automation_state(self) -> dict:
         return self._call("GET", "/automation/state")
 

@@ -253,6 +253,23 @@
           "description": "The RAFT runner (WP6): the Batch head job's image.",
           "type": "string",
           "pattern": "^[a-z0-9.-]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$"
+        },
+        "pvacview": {
+          "description": "pVACview as a service (services/pvacview): browses an ImmunoNX run's pVACseq candidates from the results bucket. Omitted: no pVACview service, and the LIMS shows no pVACview links.",
+          "type": "string",
+          "pattern": "^[a-z0-9.-]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "pvacview": {
+      "description": "Where people open pVACview, when images.pvacview is set.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "description": "The address the LIMS links to. Omit to use the Cloud Run service URL (production: behind the same Identity-Aware Proxy as the LIMS). In shared_editor mode, the local address of `gcloud run services proxy <prefix>-pvacview --port <port>`.",
+          "type": "string",
+          "pattern": "^(https://[^\\s]+|http://localhost(:[0-9]{1,5})?/?)$"
         }
       }
     },

@@ -2,6 +2,11 @@ output "lims_url" {
   value = local.lims_url
 }
 
+output "pvacview_url" {
+  description = "Where the LIMS links to pVACview, or null without a pVACview service."
+  value       = local.pvacview_image == null ? null : local.pvacview_url
+}
+
 output "worker_url" {
   value = google_cloud_run_v2_service.worker.uri
 }

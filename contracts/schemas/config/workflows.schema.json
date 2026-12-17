@@ -67,6 +67,8 @@
         },
         "on_duplicate_type": {"description": "Open decision 7. What happens when two eligible libraries share a type.", "enum": ["task"]},
         "quiet_minutes": {"type": "integer", "minimum": 0},
+        "hla_alleles": {"description": "required: an automatic start waits for the participant's recorded HLA alleles (a task asks for them). Unset: alleles are passed when recorded.", "enum": ["required", "optional"]},
+        "hla_typing": {"description": "The workflow can type HLA from the reads, so a person may let it start without recorded alleles.", "type": "boolean"},
         "auto": {"type": "boolean"},
         "params": {"type": "object"}
       },

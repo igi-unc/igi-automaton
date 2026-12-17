@@ -637,6 +637,32 @@ paths:
               example: {paused: false, max_concurrent_runs: null, updated_at: '2026-12-08T09:00:00Z'}
         '401': {$ref: '#/components/responses/Unauthorized'}
 
+  /api/automation/plans:
+    get:
+      x-addition: true
+      operationId: getAutomationPlans
+      summary: Per participant, analysis group and rule workflow, whether the eligible libraries are ready.
+      description: |
+        The worker queues an automatic run for a ready plan (auto workflows, past quiet_minutes, not paused).
+        Only participants with eligible libraries appear. waiting lists what holds a plan back: libraries
+        (requirements unmet or two libraries of one type), in_flight (data still arriving or in QC, or a run
+        of the workflow active for the group), already_run (the group's newest run of the workflow took these
+        libraries; a failed one a person retries), hla_alleles (the workflow needs the participant's alleles and
+        none are recorded or bypassed).
+      responses:
+        '200':
+          description: The plans.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [plans]
+                properties:
+                  plans:
+                    type: array
+                    items: {$ref: '#/components/schemas/Plan'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
 components:
   securitySchemes:
     apiToken:
@@ -709,7 +735,7 @@ components:
     TaskKind:
       enum: [delivery_incomplete, delivery_no_manifest, file_mismatch, file_unlisted, promotion_failed,
              identity_failed, duplicate_library_type, library_withdrawn, library_blocked, run_failed,
-             run_stale, missing_slack_id, checksum_failed]
+             run_stale, missing_slack_id, checksum_failed, hla_alleles_needed]
 
     Error:
       type: object
@@ -1183,6 +1209,31 @@ components:
       properties:
         state: {enum: [sent, failed]}
         slack_ts: {type: string, pattern: '^[0-9]+\.[0-9]+$'}
+
+    Plan:
+      x-addition: true
+      type: object
+      required: [participant, group, workflow, ready, waiting, why, input_library_ids, bypass_ids,
+                 eligible_set_changed_at, last_run]
+      properties:
+        participant: {$ref: '#/components/schemas/ParticipantId'}
+        group: {type: string, description: "The analysis group's name, the RAFT manifest's Group (T0, T1, ...)."}
+        workflow: {$ref: '#/components/schemas/WorkflowName'}
+        ready: {type: boolean}
+        waiting:
+          type: array
+          items: {enum: [libraries, in_flight, already_run, hla_alleles]}
+        why: {type: [string, 'null']}
+        input_library_ids:
+          type: array
+          items: {$ref: '#/components/schemas/LibraryId'}
+        bypass_ids:
+          type: array
+          items: {$ref: '#/components/schemas/BypassId'}
+        eligible_set_changed_at: {oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]}
+        last_run:
+          description: The group's newest run of the workflow, which a new run supersedes.
+          oneOf: [{$ref: '#/components/schemas/RunId'}, {type: 'null'}]
 
     AutomationState:
       type: object

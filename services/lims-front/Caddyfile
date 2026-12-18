@@ -36,6 +36,10 @@
 			uri strip_prefix /pvacview
 			reverse_proxy {$PVACVIEW_UPSTREAM} {
 				header_up Host {upstream_hostport}
+				# Cloud Run reads this header before Authorization: what the person's own proxy (gcloud run
+				# services proxy) or Identity-Aware Proxy sent to the LIMS must not reach pVACview.
+				header_up -X-Serverless-Authorization
+				header_up -X-Goog-Iap-Jwt-Assertion
 				# pVACview has no use for the LIMS's session cookie; Cloud Run's own affinity cookie stays.
 				header_up Cookie "(^|;\s*)session=[^;]*" ""
 				header_up Cookie "^;\s*" ""

@@ -192,6 +192,17 @@ def test_environment_requires_slack_details_when_enabled():
         C.validate("config:environment", env)
 
 
+def test_pvacview_needs_the_lims_front_proxy():
+    """pVACview is opened through the LIMS's front proxy (services/lims-front), so one image needs the other."""
+    env = C.load_yaml(C.REPO_ROOT / "config" / "environment.example.yaml")
+    digest = "@sha256:" + "0" * 64
+    env["images"] = {"pvacview": "us-east1-docker.pkg.dev/example-project/igi/pvacview" + digest}
+    with pytest.raises(jsonschema.ValidationError):
+        C.validate("config:environment", env)
+    env["images"]["lims_front"] = "us-east1-docker.pkg.dev/example-project/igi/lims-front" + digest
+    C.validate("config:environment", env)
+
+
 # ---------------------------------------------------------------- OpenAPI
 
 def _openapi() -> dict:

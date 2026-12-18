@@ -10,8 +10,12 @@ locals {
   db_tier  = try(local.env.lims.db_tier, "db-f1-micro")
   slack_on = try(local.env.slack.enabled, false)
   images   = { for k in ["lims", "worker"] : k => try(local.env.images[k], var.placeholder_image) }
-  # pVACview runs only when its image is given (services/pvacview).
-  pvacview_image = try(local.env.images.pvacview, null)
+  # pVACview runs only when its image is given (services/pvacview), opened through the LIMS's front proxy
+  # (services/lims-front), which then takes the LIMS service's port.
+  pvacview_image   = try(local.env.images.pvacview, null)
+  lims_front_image = try(local.env.images.lims_front, null)
+  lims_front       = local.pvacview_image != null
+  lims_port        = 8000 # the LIMS container's own port behind the front proxy
 
   # iam_mode (environment schema): least_privilege grants each component only what it needs;
   # shared_editor (sandbox only) runs everything as the default Compute account and grants nothing.

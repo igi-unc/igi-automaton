@@ -142,6 +142,8 @@ resource "google_cloud_run_v2_service" "lims" {
 
   template {
     service_account = local.identity["lims"]
+    # pVACview's live connection (a websocket) passes through this service: let it last a working session.
+    timeout = local.lims_front ? "3600s" : null
     scaling {
       min_instance_count = 0
       max_instance_count = 3
@@ -153,8 +155,54 @@ resource "google_cloud_run_v2_service" "lims" {
         subnetwork = google_compute_subnetwork.igi.id
       }
     }
+    dynamic "containers" {
+      # The front proxy (services/lims-front) takes the service's port: pVACview at /pvacview/ for people logged
+      # in to the LIMS, everything else to the LIMS container on its own port.
+      for_each = local.lims_front ? [1] : []
+      content {
+        name       = "front"
+        image      = local.lims_front_image
+        depends_on = ["lims"]
+        ports {
+          container_port = 8080
+        }
+        env {
+          name  = "LIMS_PORT"
+          value = tostring(local.lims_port)
+        }
+        env {
+          name  = "PVACVIEW_UPSTREAM"
+          value = one(google_cloud_run_v2_service.pvacview[*].uri)
+        }
+        resources {
+          limits   = { cpu = "1", memory = "256Mi" }
+          cpu_idle = true # CPU only while requests run, as for the LIMS alone
+        }
+      }
+    }
     containers {
+      name  = "lims"
       image = local.images.lims
+      dynamic "env" {
+        # All addresses: Cloud Run's startup probe does not come in over loopback. Only the front proxy's port is
+        # reachable from outside the instance.
+        for_each = local.lims_front ? { LIMS_BIND = "0.0.0.0:${local.lims_port}" } : {}
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+      dynamic "startup_probe" {
+        # The front proxy starts once the LIMS answers (after bringing its schema up to date).
+        for_each = local.lims_front ? [1] : []
+        content {
+          tcp_socket {
+            port = local.lims_port
+          }
+          period_seconds    = 5
+          failure_threshold = 48
+        }
+      }
       env {
         name  = "LIMS_ATTACHMENT_BUCKET"
         value = google_storage_bucket.b["attachments"].name
@@ -165,8 +213,12 @@ resource "google_cloud_run_v2_service" "lims" {
         value = "gcs"
       }
       dynamic "env" {
-        # Where the run pages link to pVACview (ImmunoNX runs); none without a pVACview service.
-        for_each = local.pvacview_image == null ? {} : { LIMS_PVACVIEW_URL = local.pvacview_url }
+        # Run pages of ImmunoNX runs link to pVACview at /pvacview/; the LIMS answers the front proxy's
+        # /pvacview-auth with an ID token for the pVACview service. None without a pVACview service.
+        for_each = local.lims_front ? {
+          LIMS_PVACVIEW_URL      = "/pvacview/"
+          LIMS_PVACVIEW_AUDIENCE = one(google_cloud_run_v2_service.pvacview[*].uri)
+        } : {}
         content {
           name  = env.key
           value = env.value
@@ -199,6 +251,12 @@ resource "google_cloud_run_v2_service" "lims" {
           value = local.generated[env.value]
         }
       }
+    }
+  }
+  lifecycle {
+    precondition {
+      condition     = !local.lims_front || local.lims_front_image != null
+      error_message = "images.pvacview needs images.lims_front: pVACview is opened through the LIMS's front proxy."
     }
   }
   depends_on = [google_secret_manager_secret_iam_member.access, google_secret_manager_secret_version.generated]
@@ -367,11 +425,20 @@ resource "google_cloud_run_v2_job" "lims_admin" {
 # ---------------------------------------------------------------- pVACview
 
 # pVACtools' Shiny app for browsing pVACseq candidates (services/pvacview), reading the results bucket
-# through a read-only mount. It has no sign-in of its own, so Cloud Run's invoker check stays on: only
-# people with the invoker role reach it. Production puts it behind the LIMS's Identity-Aware Proxy (an
-# ITS request); in shared_editor mode people open it through `gcloud run services proxy`.
+# through a read-only mount. It has no sign-in of its own, so Cloud Run's invoker check stays on. People open
+# it at <LIMS>/pvacview/: the LIMS's front proxy passes their requests on, with the LIMS's identity, once the
+# LIMS says they are logged in. Nobody needs the invoker role on it.
 locals {
-  pvacview_url = try(local.env.pvacview.url, one(google_cloud_run_v2_service.pvacview[*].uri))
+  pvacview_url = "${trimsuffix(local.lims_url, "/")}/pvacview/"
+}
+
+# The LIMS's identity calls pVACview (in shared_editor mode the default Compute account already can).
+resource "google_cloud_run_v2_service_iam_member" "pvacview_lims" {
+  count    = local.least && local.lims_front ? 1 : 0
+  name     = google_cloud_run_v2_service.pvacview[0].name
+  location = local.region
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:${local.identity["lims"]}"
 }
 
 resource "google_cloud_run_v2_service" "pvacview" {

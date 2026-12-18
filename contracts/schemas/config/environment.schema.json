@@ -255,22 +255,18 @@
           "pattern": "^[a-z0-9.-]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$"
         },
         "pvacview": {
-          "description": "pVACview as a service (services/pvacview): browses an ImmunoNX run's pVACseq candidates from the results bucket. Omitted: no pVACview service, and the LIMS shows no pVACview links.",
+          "description": "pVACview as a service (services/pvacview): browses an ImmunoNX run's pVACseq candidates from the results bucket, opened through the LIMS at /pvacview/. Omitted: no pVACview service, and the LIMS shows no pVACview links. Needs lims_front.",
+          "type": "string",
+          "pattern": "^[a-z0-9.-]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$"
+        },
+        "lims_front": {
+          "description": "The LIMS's front proxy (services/lims-front), in the LIMS's Cloud Run service: serves pVACview at /pvacview/ to people logged in to the LIMS. Used only with pvacview.",
           "type": "string",
           "pattern": "^[a-z0-9.-]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$"
         }
-      }
-    },
-    "pvacview": {
-      "description": "Where people open pVACview, when images.pvacview is set.",
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "url": {
-          "description": "The address the LIMS links to. Omit to use the Cloud Run service URL (production: behind the same Identity-Aware Proxy as the LIMS). In shared_editor mode, the local address of `gcloud run services proxy <prefix>-pvacview --port <port>`.",
-          "type": "string",
-          "pattern": "^(https://[^\\s]+|http://localhost(:[0-9]{1,5})?/?)$"
-        }
+      },
+      "dependentRequired": {
+        "pvacview": ["lims_front"]
       }
     },
     "checksums": {

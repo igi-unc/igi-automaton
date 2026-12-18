@@ -3,7 +3,7 @@ output "lims_url" {
 }
 
 output "pvacview_url" {
-  description = "Where the LIMS links to pVACview, or null without a pVACview service."
+  description = "Where people open pVACview (through the LIMS), or null without a pVACview service."
   value       = local.pvacview_image == null ? null : local.pvacview_url
 }
 

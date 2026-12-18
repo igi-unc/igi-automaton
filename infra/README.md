@@ -34,6 +34,7 @@ component runs as the project's default Compute account and nothing is granted. 
 | --- | --- |
 | Storage events | the worker lists the incoming bucket on each tick (`IGI_POLL_INCOMING=1`) |
 | Public LIMS URL | `gcloud run services proxy <prefix>-lims --region <region>` |
+| pVACview behind the LIMS's Identity-Aware Proxy | `gcloud run services proxy <prefix>-pvacview --region <region> --port 8081`, with `pvacview.url: http://localhost:8081` so the LIMS links there |
 | Vendor accounts and folders | the vendor simulator uploads with the developer's credentials |
 | Secret Manager (Editor cannot read secret values) | generated values are plain service settings; no Slack |
 | Dead-letter topic | push messages retry until they expire; the tick reconciles |

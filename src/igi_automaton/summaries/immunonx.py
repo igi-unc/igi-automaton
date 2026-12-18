@@ -21,7 +21,7 @@ from collections import Counter
 
 from . import Files, count, fact, failed, link, num, pct, section, summary, table
 
-NAME = "immunonx/1"
+NAME = "immunonx/2"   # 2: the pVACview note points at the LIMS links to pVACview as a service
 TOP = 25
 
 
@@ -312,8 +312,9 @@ def _neoantigens(files: Files):
                     total=shown) if out else None
         view = None
         if tool == "pVACseq":
-            view = link(files, folder, "pVACview (all files in this folder)",
-                        "pVACview is an R Shiny app: download the folder and run app.R in R to browse the candidates.")
+            view = link(files, folder, "pVACseq output folder (pVACview's input)",
+                        "Where pVACview runs as a service, the links at the top of this page open these candidates in it. "
+                        "Otherwise download the aggregated .tsv and .metrics.json files and load them in pVACview.")
         secs.append(section(title, facts=facts, tables=[tab] if tab else None,
                             files=[view, link(files, rel, "All candidates, one row per variant (TSV)"),
                                    link(files, rel.replace(".aggregated.tsv", ".tsv"),

@@ -40,6 +40,10 @@ artifact_registry:
 # images:                          # by digest; omitted ones run a placeholder
 #   lims: us-east1-docker.pkg.dev/example-project/igi/lims@sha256:<64 hex>
 #   runner_raft: us-east1-docker.pkg.dev/example-project/igi/runner-raft@sha256:<64 hex>
+#   pvacview: us-east1-docker.pkg.dev/example-project/igi/pvacview@sha256:<64 hex>
+
+# pvacview:                        # where the LIMS links to pVACview; omit for the Cloud Run URL
+#   url: http://localhost:8081     # shared_editor: gcloud run services proxy <prefix>-pvacview --port 8081
 
 # batch:                           # where runs execute; the subnet needs Cloud NAT for image pulls
 #   network: projects/example-project/global/networks/example-net

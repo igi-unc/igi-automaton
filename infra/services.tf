@@ -165,6 +165,14 @@ resource "google_cloud_run_v2_service" "lims" {
         value = "gcs"
       }
       dynamic "env" {
+        # Where the run pages link to pVACview (ImmunoNX runs); none without a pVACview service.
+        for_each = local.pvacview_image == null ? {} : { LIMS_PVACVIEW_URL = local.pvacview_url }
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+      dynamic "env" {
         # Base of the links in Slack notices. Without it the LIMS uses the URL the worker called.
         for_each = try(local.env.lims.url, null) == null ? {} : { LIMS_PUBLIC_URL = local.env.lims.url }
         content {
@@ -354,4 +362,59 @@ resource "google_cloud_run_v2_job" "lims_admin" {
     }
   }
   depends_on = [google_secret_manager_secret_iam_member.access, google_secret_manager_secret_version.generated]
+}
+
+# ---------------------------------------------------------------- pVACview
+
+# pVACtools' Shiny app for browsing pVACseq candidates (services/pvacview), reading the results bucket
+# through a read-only mount. It has no sign-in of its own, so Cloud Run's invoker check stays on: only
+# people with the invoker role reach it. Production puts it behind the LIMS's Identity-Aware Proxy (an
+# ITS request); in shared_editor mode people open it through `gcloud run services proxy`.
+locals {
+  pvacview_url = try(local.env.pvacview.url, one(google_cloud_run_v2_service.pvacview[*].uri))
+}
+
+resource "google_cloud_run_v2_service" "pvacview" {
+  count               = local.pvacview_image == null ? 0 : 1
+  name                = "${local.prefix}-pvacview"
+  location            = local.region
+  ingress             = "INGRESS_TRAFFIC_ALL"
+  deletion_protection = local.is_prod
+
+  template {
+    service_account       = local.identity["pvacview"]
+    execution_environment = "EXECUTION_ENVIRONMENT_GEN2" # Cloud Storage volumes need it
+    # A Shiny session lives in one instance's memory, over one websocket: keep a browser on its instance,
+    # and let the connection last a working session.
+    session_affinity = true
+    timeout          = "3600s"
+    scaling {
+      min_instance_count = 0
+      max_instance_count = 2
+    }
+    volumes {
+      name = "results"
+      gcs {
+        bucket    = google_storage_bucket.b["results"].name
+        read_only = true
+      }
+    }
+    containers {
+      image = local.pvacview_image
+      resources {
+        limits = { cpu = "2", memory = "4Gi" }
+      }
+      volume_mounts {
+        name       = "results"
+        mount_path = "/results"
+      }
+      startup_probe {
+        tcp_socket {
+          port = 8080
+        }
+        period_seconds    = 5
+        failure_threshold = 24 # R loads its packages for up to two minutes
+      }
+    }
+  }
 }

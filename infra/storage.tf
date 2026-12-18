@@ -62,6 +62,7 @@ locals {
     { bucket = "refs", member = "runner", role = "roles/storage.objectViewer" },
     { bucket = "refs", member = "refstager", role = "roles/storage.objectAdmin" },
     { bucket = "attachments", member = "lims", role = "roles/storage.objectAdmin" },
+    { bucket = "results", member = "pvacview", role = "roles/storage.objectViewer" }, # mounted read-only
   ]
 }
 

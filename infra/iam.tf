@@ -8,6 +8,7 @@ locals {
     invoker   = "Pub/Sub push and Cloud Scheduler calls to the worker"
     refstager = "Stages workflow references into the refs bucket"
     hasher    = "Checksums large parts uploads (Batch jobs the worker starts)"
+    pvacview  = "pVACview (Cloud Run): reads ImmunoNX results"
   }
 }
 

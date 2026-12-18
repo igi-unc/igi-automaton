@@ -1,0 +1,55 @@
+# The LIMS's front door on Cloud Run: this proxy takes the service's port, serves pVACview at /pvacview/ to people
+# logged in to the LIMS, and passes everything else to the LIMS (LIMS_BIND=0.0.0.0:$LIMS_PORT in the same instance; only this port is reachable from outside).
+# pVACview has no sign-in of its own and keeps Cloud Run's invoker check: the LIMS (igi-lims lims/views/pvacview.py)
+# answers /pvacview-auth for each request with an ID token for it, from the LIMS service's own identity.
+{
+	admin off
+	auto_https off
+	persist_config off
+	servers {
+		# Only Cloud Run's front end reaches this port: keep the X-Forwarded-* headers it sets.
+		trusted_proxies static 0.0.0.0/0 ::/0
+	}
+}
+
+:{$PORT:8080} {
+	# The LIMS's answer carries a token for pVACview: it is for this proxy, never for a browser.
+	handle /pvacview-auth* {
+		respond 404
+	}
+
+	handle /pvacview {
+		redir * /pvacview/?{query} 308
+	}
+
+	handle /pvacview/* {
+		route {
+			# Not logged in: the LIMS's redirect to its login page (or a 401) goes back to the browser.
+			forward_auth 127.0.0.1:{$LIMS_PORT} {
+				uri /pvacview-auth
+				copy_headers X-Pvacview-Authorization>Authorization
+				# The check is a plain request even for pVACview's websocket (gunicorn refuses upgrades).
+				header_up -Connection
+				header_up -Upgrade
+				header_up X-Forwarded-Upgrade {http.request.header.Upgrade}
+			}
+			uri strip_prefix /pvacview
+			reverse_proxy {$PVACVIEW_UPSTREAM} {
+				header_up Host {upstream_hostport}
+				# pVACview has no use for the LIMS's session cookie; Cloud Run's own affinity cookie stays.
+				header_up Cookie "(^|;\s*)session=[^;]*" ""
+				header_up Cookie "^;\s*" ""
+				transport http {
+					versions 1.1
+				}
+			}
+		}
+	}
+
+	handle {
+		reverse_proxy 127.0.0.1:{$LIMS_PORT} {
+			# What Cloud Run's front end sent, unchanged: the LIMS trusts one proxy hop.
+			header_up X-Forwarded-For {http.request.header.X-Forwarded-For}
+		}
+	}
+}

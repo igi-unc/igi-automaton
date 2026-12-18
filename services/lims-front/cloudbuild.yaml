@@ -1,0 +1,5 @@
+# Cloud Build for the LIMS front proxy image; the Dockerfile sits outside the build context root.
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: ["build", "-f", "services/lims-front/Dockerfile", "-t", "${_IMAGE}", "."]
+images: ["${_IMAGE}"]

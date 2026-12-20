@@ -288,6 +288,27 @@ def test_reads_marked_as_no_library_stay_in_incoming(world):
     assert again.tasks == out.tasks and again.promoted == [] and w.storage.count("copy") == 3
 
 
+def test_discarded_reads_are_deleted_from_incoming(world):
+    w = world
+    named = {"S1_R1.fastq.gz": R1, "S1_R2.fastq.gz": R2, "Undetermined_R1.fastq.gz": R1 + b"u",
+             "Undetermined_R2.fastq.gz": R2 + b"u"}
+    for rel, data in named.items():
+        w.upload(rel, data)
+    assert w.upload("md5sums.txt", md5sums(**named)).state == "awaiting_association"
+    left = [f"{D}/Undetermined_R1.fastq.gz", f"{D}/Undetermined_R2.fastq.gz"]
+    confirm_and_copy(w, ignored=left)
+    assert sorted(w.storage.names(INC)) == [f"{V}/{D}/{p.split('/', 1)[1]}" for p in left]
+    w.lims.discard("dlv-000001", left[:1])           # one of the two: the other still waits, so does its task
+    out = w.ingest.poll()[0]
+    assert out.discarded == left[:1] and w.storage.names(INC) == [f"{V}/{D}/Undetermined_R2.fastq.gz"]
+    assert [t["kind"] for t in w.lims.open_tasks()] == ["files_not_kept"]
+    w.lims.discard("dlv-000001", left[1:])           # the last: the LIMS closes the task, the worker opens none
+    out = w.ingest.poll()[0]
+    assert out.discarded == left[1:] and w.storage.names(INC) == [] and w.lims.open_tasks() == []
+    assert not any("Undetermined" in n for n in w.storage.names(DATA))
+    assert not any(o.discarded for o in w.ingest.poll())   # nothing left to delete
+
+
 def test_a_renamed_file_is_copied_again_within_the_data_bucket(world):
     if world.lims.name == "real":
         pytest.skip("re-confirmation goes through the LIMS's reopen, tested there")

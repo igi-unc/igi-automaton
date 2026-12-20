@@ -11,7 +11,8 @@ else can delete or replace it). Confirmation names each file (``data_name``: a r
 v2.3 name, any other file's own relative path); the worker then copies it to
 ``gs://<data bucket>/deliveries/<delivery id>/<data_name>``, checks the copy, tells the LIMS, and deletes
 the incoming object. Reads a person marked as belonging to no library are not copied: their hold is
-released and a task asks someone to deal with them. Deliveries promoted on arrival before 2026-12-16
+released and a task asks someone to deal with them; once a person discards them in the LIMS, the worker deletes
+them (the confirmed generation only; a file uploaded again under that name since is left alone). Deliveries promoted on arrival before 2026-12-16
 keep their original names.
 """
 from __future__ import annotations
@@ -68,6 +69,7 @@ class Outcome:
     promoted: list[str] = field(default_factory=list)
     tasks: list[str] = field(default_factory=list)
     proposals: int = 0
+    discarded: list[str] = field(default_factory=list)     # left-out reads a person discarded, deleted this pass
     hashing: int = 0                     # files a hash job is reading
     note: str = ""
 
@@ -212,7 +214,13 @@ class Ingest:
                 if o is not None:
                     if o.held:
                         self.storage.set_hold(self.incoming, o.name, o.generation, False)
-                    leftovers.append(path)
+                    if f.get("discarded_at") and o.generation == f["generation"]:
+                        self.storage.delete_generation(self.incoming, o.name, o.generation)   # a person discarded it
+                        out.discarded.append(path)
+                    elif f.get("discarded_at"):
+                        log.warning("%s: %s was discarded, but the object was replaced since; left alone", did, path)
+                    else:
+                        leftovers.append(path)
                 continue
             dest = f"deliveries/{did}/{name}"
             uri = f"gs://{self.data}/{dest}"

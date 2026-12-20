@@ -83,7 +83,8 @@ class FakeLims:
                     if old is None or int(f["generation"]) > int(old["generation"]):
                         d["last_upload_at"] = self._now()
                     self.files[did][f["incoming_path"]] = {"ignored": False, "library_id": None, "data_uri": None,
-                                                           "canonical_name": None, "data_name": None, **f}
+                                                           "canonical_name": None, "data_name": None,
+                                                           "discarded_at": None, **f}
                 return 200, {}
             if method == "PUT" and parts[2] == "proposals":
                 self.proposals[did] = body["proposals"]
@@ -123,6 +124,15 @@ class FakeLims:
                 f["data_name"] = f"LIB-1_T-RNA-ILM_SQ{n + 1:05d}_{rel.rsplit('/', 1)[-1]}" if f["is_reads"] else rel
         d["state"] = "associated"
         return {p: f["data_name"] for p, f in self.files[did].items()}
+
+    def discard(self, did, paths):
+        for p in paths:
+            assert self.files[did][p]["ignored"]
+            self.files[did][p]["discarded_at"] = self._now()
+        if not any(f["ignored"] and not f["discarded_at"] for f in self.files[did].values()):
+            for t in self.tasks.values():
+                if t["kind"] == "files_not_kept" and t["subject"]["id"] == did:
+                    t["state"] = "closed"
 
     def open_tasks(self):
         return [t for t in self.tasks.values() if t["state"] == "open"]
@@ -208,6 +218,10 @@ class RealLims:
         r = self.person.post(f"/deliveries/{did}/confirm", json={"libraries": libs, "ignored": list(ignored)})
         assert r.status_code == 200, r.get_json()
         return {f["incoming_path"]: f["data_name"] for f in self.delivery(did)["files"]}
+
+    def discard(self, did, paths):
+        r = self.person.post(f"/deliveries/{did}/discard", json={"paths": list(paths), "reason": "not ours"})
+        assert r.status_code == 200, r.get_json()
 
     def open_tasks(self):
         return self.send("GET", "/api/tasks", None, {"state": "open"})[1]["tasks"]

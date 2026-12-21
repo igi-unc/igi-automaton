@@ -11,7 +11,8 @@ else can delete or replace it). Confirmation names each file (``data_name``: a r
 v2.3 name, any other file's own relative path); the worker then copies it to
 ``gs://<data bucket>/deliveries/<delivery id>/<data_name>``, checks the copy, tells the LIMS, and deletes
 the incoming object. Reads a person marked as belonging to no library are not copied: their hold is
-released and a task asks someone to deal with them; once a person discards them in the LIMS, the worker deletes
+released and a task asks someone to deal with them. A person may discard them in the LIMS, which sets a deadline
+(``discard_after``, a grace period during which the discard can be undone); once it has passed the worker deletes
 them (the confirmed generation only; a file uploaded again under that name since is left alone). Deliveries promoted on arrival before 2026-12-16
 keep their original names.
 """
@@ -214,13 +215,15 @@ class Ingest:
                 if o is not None:
                     if o.held:
                         self.storage.set_hold(self.incoming, o.name, o.generation, False)
-                    if f.get("discarded_at") and o.generation == f["generation"]:
-                        self.storage.delete_generation(self.incoming, o.name, o.generation)   # a person discarded it
-                        out.discarded.append(path)
-                    elif f.get("discarded_at"):
-                        log.warning("%s: %s was discarded, but the object was replaced since; left alone", did, path)
-                    else:
+                    if not f.get("discarded_at"):
                         leftovers.append(path)
+                    elif not self._due(f.get("discard_after")):
+                        pass                       # discarded, in its grace period: a person may still keep it
+                    elif o.generation == f["generation"]:
+                        self.storage.delete_generation(self.incoming, o.name, o.generation)
+                        out.discarded.append(path)
+                    else:
+                        log.warning("%s: %s was discarded, but the object was replaced since; left alone", did, path)
                 continue
             dest = f"deliveries/{did}/{name}"
             uri = f"gs://{self.data}/{dest}"
@@ -311,6 +314,11 @@ class Ingest:
     def _task(self, kind: str, subject: dict, key: str) -> list[str]:
         t = self.lims.open_task(kind, subject, key, DELIVERY_ROLES)
         return [t["task_id"]]
+
+    def _due(self, ts: str | None) -> bool:
+        """A discard's deadline has passed (no deadline: not due)."""
+        when = _when(ts)
+        return when is not None and self.clock() >= when
 
     def _older_than(self, ts: str | None, hours: float) -> bool:
         t = _when(ts)

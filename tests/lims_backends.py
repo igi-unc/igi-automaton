@@ -7,6 +7,7 @@ the same scenarios check the worker against the real API.
 from __future__ import annotations
 
 import os
+from datetime import timedelta
 import sys
 import tempfile
 
@@ -84,7 +85,7 @@ class FakeLims:
                         d["last_upload_at"] = self._now()
                     self.files[did][f["incoming_path"]] = {"ignored": False, "library_id": None, "data_uri": None,
                                                            "canonical_name": None, "data_name": None,
-                                                           "discarded_at": None, **f}
+                                                           "discarded_at": None, "discard_after": None, **f}
                 return 200, {}
             if method == "PUT" and parts[2] == "proposals":
                 self.proposals[did] = body["proposals"]
@@ -129,6 +130,7 @@ class FakeLims:
         for p in paths:
             assert self.files[did][p]["ignored"]
             self.files[did][p]["discarded_at"] = self._now()
+            self.files[did][p]["discard_after"] = (self.clock() + timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
         if not any(f["ignored"] and not f["discarded_at"] for f in self.files[did].values()):
             for t in self.tasks.values():
                 if t["kind"] == "files_not_kept" and t["subject"]["id"] == did:

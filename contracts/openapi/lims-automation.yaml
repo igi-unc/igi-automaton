@@ -916,6 +916,19 @@ components:
                 reads marked as belonging to no library (they stay in the incoming bucket) and for files copied
                 before 2026-12-16. Never sent to Slack.
               type: [string, 'null']
+            discarded_at:
+              x-addition: true
+              description: |
+                When a person discarded these reads in the LIMS, after the delivery was confirmed with them marked as
+                belonging to no library. Null otherwise, including after a person kept them again.
+              oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]
+            discard_after:
+              x-addition: true
+              description: |
+                Set with discarded_at: the end of the grace period (7 days by default) during which a person can
+                still undo the discard. Once it has passed the worker deletes the object from the incoming bucket
+                (the confirmed generation only); before then it leaves it alone.
+              oneOf: [{$ref: '#/components/schemas/Timestamp'}, {type: 'null'}]
             updated_at: {$ref: '#/components/schemas/Timestamp'}
 
     Proposal:
